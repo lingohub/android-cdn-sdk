@@ -260,4 +260,36 @@ object LingoHub {
         updateManager.removeLoadingStateListener(listener)
     }
 
+    @Keep
+    @JvmStatic
+    @JvmOverloads
+    fun getText(
+        key: String,
+        locale: Locale = getCurrentLocale()
+    ): String? = getRepository(locale)
+        .getText(key)
+        ?.toString()
+        ?.also { stringRequested(key, it) }
+
+    @Keep
+    @JvmStatic
+    @JvmOverloads
+    fun getPlural(
+        key: String,
+        quantityString: String,
+        locale: Locale = getCurrentLocale()
+    ): String? = getRepository(locale)
+        .getPlural(key = key, quantityString = quantityString)
+        ?.toString()
+        ?.also { stringRequested(key, it) }
+
+    @Keep
+    @JvmStatic
+    @JvmOverloads
+    fun getTextArray(
+        key: String,
+        locale: Locale = getCurrentLocale()
+    ): Array<CharSequence>? = getRepository(locale)
+        .getTextArray(key)
+
 }
