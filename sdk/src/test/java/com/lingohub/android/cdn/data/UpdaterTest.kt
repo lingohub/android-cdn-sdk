@@ -121,6 +121,21 @@ class UpdaterTest : BaseContextTest() {
     }
 
     @Test
+    fun `A release is read from the storage it was installed in`() = runTest {
+        val otherStorage: IFileHelper = mock()
+        whenever(api.getBundleInfo(any(), any())).thenReturn(getMockedBundleInfo())
+        whenever(api.downloadBundle(any())).thenReturn("test".toResponseBody())
+        // The app configures the SDK with another storage as soon as the release is installed
+        whenever(preferences.saveBundleMetadata(any())).thenAnswer { LingoHub.fileHelper = otherStorage }
+
+        LingoHub.update()
+
+        verify(fileHelper).activateStagedBundle()
+        verify(fileHelper).readBundle()
+        verify(otherStorage, never()).readBundle()
+    }
+
+    @Test
     fun `Concurrent update calls are single-flight`() = runTest {
         whenever(api.getBundleInfo(any(), any())).thenReturn(getMockedBundleInfo())
         whenever(api.downloadBundle(any())).thenReturn("test".toResponseBody())
