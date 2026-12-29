@@ -106,10 +106,11 @@ object LingoHub {
         apiKey: String,
         environment: Environment? = Environment.PRODUCTION,
         logLevel: LingoHubLogLevel = LingoHubLogLevel.NONE
-    ) {
+    ) = synchronized(configurationLock) {
+        // One call at a time: an updater must never get a part of its configuration from another call.
         // Supersedes running update cycles before anything changes; one that is activating its
         // release right now finishes that first (see runIfConfigured)
-        synchronized(configurationLock) { configurationGeneration++ }
+        configurationGeneration++
         LingoHubLogger.init(logLevel)
         SnapKitHelper.enableIfTest()
         this.environment = environment ?: Environment.PRODUCTION
@@ -140,13 +141,14 @@ object LingoHub {
      * screen is up, and waits in its first lookup for the release to be read.
      */
     private fun readStoredRelease() {
-        val firstRead = synchronized(configurationLock) { !storedReleaseRequested.also { storedReleaseRequested = true } }
+        val firstRead = !storedReleaseRequested
+        storedReleaseRequested = true
         if (firstRead) storedReleaseGate.close()
         storedReleaseRead = CoroutineScope(diskDispatcher).launch {
             bundleTransitionLock.withLock {
                 try {
                     purgeBundleOnAppUpdate()
-                    bundleHelper.refresh(replacesLoaded = false)
+                    bundleHelper.refresh()
                 } finally {
                     if (firstRead) storedReleaseGate.open()
                 }
@@ -241,7 +243,8 @@ object LingoHub {
     }
 
     private fun ensureInit() {
-        if (apiKey == null) {
+        // Set last by configure(): on another thread, update() can also come while the first configure() is running
+        if (!::updater.isInitialized) {
             throw LingoHubSDKError("The apiKey is missing.")
         }
     }
@@ -264,7 +267,7 @@ object LingoHub {
     internal suspend fun onBundleUpdated(bundleInfo: BundleInfo, dispatcher: CoroutineDispatcher) {
         // Await the disk read before notifying listeners, so lookups they
         // trigger already resolve against the new release.
-        if (!withContext(dispatcher) { bundleHelper.refresh(replacesLoaded = true) }) {
+        if (!withContext(dispatcher) { bundleHelper.refresh() }) {
             throw LingoHubSDKError("The new LingoHub bundle can't be read, the app keeps the previous one.")
         }
         LingoHubLogger.logger.onInfo("downloaded new bundle with id: ${bundleInfo.id}")

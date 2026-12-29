@@ -18,6 +18,7 @@ import kotlinx.coroutines.runBlocking
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.BeforeEach
@@ -37,6 +38,7 @@ import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.coroutines.CoroutineContext
 
 /** What `configure()` does with the release stored on the device. The device test covers the first lookup of a process. */
@@ -152,6 +154,45 @@ class StoredReleaseStartTest : BaseContextTest() {
         runBlocking { updates.launched.single().join() }
 
         assertEquals(emptyList<Check>(), checks.toList())
+    }
+
+    @Test
+    fun `two threads that configure the SDK take turns`() {
+        val firstIsRunning = CountDownLatch(1)
+        val finishFirst = CountDownLatch(1)
+        val keysSeen = LinkedBlockingQueue<String>()
+        whenever(packageManger.getPackageInfo("", 0)).thenAnswer {
+            keysSeen += LingoHub.apiKey.orEmpty()
+            firstIsRunning.countDown()
+            finishFirst.await()
+            packageInfo
+        }
+
+        val first = thread { configure("first-api-key") }
+        firstIsRunning.await()
+        val second = thread { configure("second-api-key") }
+        second.join(200)
+        assertEquals("first-api-key", LingoHub.apiKey, "The second call must wait for the first one")
+        finishFirst.countDown()
+        listOf(first, second).forEach { it.join() }
+        awaitBundleTransitions()
+
+        assertEquals(listOf("first-api-key", "second-api-key"), keysSeen.toList())
+    }
+
+    @Test
+    fun `update() reports a missing configuration until the first configure() is done`() {
+        // As in a process that has just started
+        LingoHub::class.java.getDeclaredField("updater").apply { isAccessible = true }.set(LingoHub, null)
+        var error: Throwable? = null
+        whenever(packageManger.getPackageInfo("", 0)).thenAnswer {
+            error = runCatching { LingoHub.update() }.exceptionOrNull()
+            packageInfo
+        }
+
+        configure()
+
+        assertInstanceOf(LingoHubSDKError::class.java, error)
     }
 
     @Test
