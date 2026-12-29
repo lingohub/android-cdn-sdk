@@ -4,6 +4,7 @@ import com.lingohub.android.cdn.data.model.Bundle
 import com.lingohub.android.cdn.data.model.Item
 import com.lingohub.android.cdn.utils.LingoHubLogger
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.DecodeSequenceMode
@@ -19,10 +20,20 @@ import java.util.zip.ZipFile
 
 
 internal interface IFileHelper {
-    /** Extracts and validates a release archive next to the live bundle, for [activateStagedBundle]. */
-    suspend fun stageBundle(inputStream: InputStream)
+    /**
+     * Writes the archive of a release to a file of its own while it is downloaded, and closes [download]. Unlike
+     * everything else here, it takes as long as the network does, and can run while the live bundle is read or
+     * replaced.
+     */
+    suspend fun saveArchive(download: InputStream): File
 
-    /** Makes the staged bundle the live one. Blocking, but brief: two renames and removing the replaced bundle. */
+    /** Extracts and validates [archive] next to the live bundle, for [activateStagedBundle], and deletes it. */
+    suspend fun stageBundle(archive: File)
+
+    /**
+     * Makes the staged bundle the live one and keeps the replaced one as the previous bundle. Blocking, but
+     * brief: a few renames, and removing the live bundle if it could never be read.
+     */
     fun activateStagedBundle()
 
     /** Removes a staged bundle that won't be activated. */
@@ -33,6 +44,15 @@ internal interface IFileHelper {
      * don't fit into the memory the app has left.
      */
     suspend fun readBundle(): List<Bundle>?
+
+    /** Like [readBundle], for the bundle before the live one. Null, too, when there is none. */
+    suspend fun readPreviousBundle(): List<Bundle>?
+
+    /** Removes the previous bundle, which nobody needs once the live one was read. */
+    suspend fun deletePreviousBundle()
+
+    /** Removes what an update left behind that ended with the process, at any point. */
+    suspend fun removeUnfinishedInstall()
     suspend fun deleteBundle()
 }
 
@@ -41,42 +61,53 @@ internal interface IFileHelper {
  * - `lingohub/` is the live bundle that [readBundle] serves;
  * - `lingohub-staging/` receives a new bundle while it is extracted and validated, until it is activated
  *   or discarded;
- * - `lingohub-old/` briefly holds the previous bundle during the swap so a
- *   failed or interrupted install can roll back to the last known-good state.
+ * - `lingohub-old/` holds the bundle before the live one until the live one was read: the last known-good state
+ *   for an install that fails or is interrupted, and for a release that doesn't fit into the memory of the app;
+ * - `lingohub-temp/` holds archives while they are downloaded, and directories while they are deleted.
  */
 internal class FileHelper(
     baseDir: File,
     private val maxEntries: Int = MAX_ENTRIES,
     private val maxTotalUncompressedBytes: Long = MAX_TOTAL_UNCOMPRESSED_BYTES,
-    private val dispatcher: CoroutineDispatcher = diskDispatcher
+    private val dispatcher: CoroutineDispatcher = diskDispatcher,
+    private val downloadDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : IFileHelper {
     private val bundleDir = File(baseDir, BUNDLE_DIR_NAME)
     private val stagingDir = File(baseDir, "$BUNDLE_DIR_NAME-staging")
     private val backupDir = File(baseDir, "$BUNDLE_DIR_NAME-old")
+    private val tempDir = File(baseDir, "$BUNDLE_DIR_NAME-temp")
 
     private companion object {
         // Must stay "lingohub": existing installs keep their downloaded bundle here.
         private const val BUNDLE_DIR_NAME = "lingohub"
-        // Entries have to end with .json, so none can replace the archive while it is extracted.
-        private const val ARCHIVE_FILE_NAME = "release.zip"
         private const val MAX_ENTRIES = 1_000
         private const val MAX_TOTAL_UNCOMPRESSED_BYTES = 100L * 1024 * 1024
         private val json = Json { ignoreUnknownKeys = true }
     }
 
-    override suspend fun stageBundle(inputStream: InputStream): Unit = withContext(dispatcher) {
-        stagingDir.deleteRecursively()
-        if (!stagingDir.mkdirs()) {
-            throw IOException("Failed to create staging directory: ${stagingDir.absolutePath}")
-        }
-        try {
-            // In the staging directory, so that every way a failed or interrupted install is cleaned up removes it.
-            val archive = File(stagingDir, ARCHIVE_FILE_NAME)
-            saveArchive(archive, inputStream)
-            extractInto(stagingDir, archive)
-            if (!archive.delete()) {
-                throw IOException("Failed to delete the extracted archive: ${archive.absolutePath}")
+    override suspend fun saveArchive(download: InputStream): File = withContext(downloadDispatcher) {
+        download.use { input ->
+            tempDir.mkdirs()
+            val archive = File.createTempFile("release", ".zip", tempDir)
+            try {
+                archive.outputStream().use { out ->
+                    input.copyTo(out, maxTotalUncompressedBytes) { "Bundle archive rejected: larger than $it bytes" }
+                }
+            } catch (e: Exception) {
+                archive.delete()
+                throw e
             }
+            archive
+        }
+    }
+
+    override suspend fun stageBundle(archive: File): Unit = withContext(dispatcher) {
+        try {
+            stagingDir.deleteRecursively()
+            if (!stagingDir.mkdirs()) {
+                throw IOException("Failed to create staging directory: ${stagingDir.absolutePath}")
+            }
+            extractInto(stagingDir, archive)
             // Decode the staged bundle before it can replace the live one, so
             // a release with malformed content can never destroy the last
             // known-good bundle.
@@ -91,19 +122,13 @@ internal class FileHelper(
         } catch (e: OutOfMemoryError) {
             stagingDir.deleteRecursively()
             throw IOException("Bundle archive rejected: too large for the memory of the app", e)
+        } finally {
+            archive.delete()
         }
     }
 
     override suspend fun discardStagedBundle(): Unit = withContext(dispatcher) {
         stagingDir.deleteRecursively()
-    }
-
-    private fun saveArchive(archive: File, inputStream: InputStream) {
-        inputStream.use { input ->
-            archive.outputStream().use { out ->
-                input.copyTo(out, maxTotalUncompressedBytes) { "Bundle archive rejected: larger than $it bytes" }
-            }
-        }
     }
 
     /**
@@ -183,7 +208,8 @@ internal class FileHelper(
 
     override fun activateStagedBundle() {
         try {
-            backupDir.deleteRecursively()
+            // A previous bundle that is still there was needed: the live one could never be read
+            if (backupDir.exists()) bundleDir.moveAwayAndDelete()
             if (bundleDir.exists() && !bundleDir.renameTo(backupDir)) {
                 throw IOException("Failed to move current bundle aside: ${bundleDir.absolutePath}")
             }
@@ -191,7 +217,6 @@ internal class FileHelper(
                 backupDir.renameTo(bundleDir)
                 throw IOException("Failed to activate new bundle: ${bundleDir.absolutePath}")
             }
-            backupDir.deleteRecursively()
         } catch (e: Exception) {
             stagingDir.deleteRecursively()
             throw e
@@ -200,16 +225,22 @@ internal class FileHelper(
 
     override suspend fun readBundle(): List<Bundle>? = withContext(dispatcher) {
         recoverInterruptedInstall()
-        try {
-            val grouped = parseBundleDir(bundleDir)
-            grouped.forEach {
-                LingoHubLogger.logger.onDebug("read '${it.iso}' bundle with ${it.items.size} items")
-            }
-            grouped
-        } catch (e: Exception) {
-            LingoHubLogger.logger.onError("Could not read LingoHub package", e)
-            null
+        read(bundleDir)
+    }
+
+    override suspend fun readPreviousBundle(): List<Bundle>? = withContext(dispatcher) {
+        if (backupDir.exists()) read(backupDir) else null
+    }
+
+    private fun read(dir: File): List<Bundle>? = try {
+        val grouped = parseBundleDir(dir)
+        grouped.forEach {
+            LingoHubLogger.logger.onDebug("read '${it.iso}' bundle with ${it.items.size} items")
         }
+        grouped
+    } catch (e: Exception) {
+        LingoHubLogger.logger.onError("Could not read LingoHub package", e)
+        null
     }
 
     private fun parseBundleDir(dir: File): List<Bundle> {
@@ -241,11 +272,28 @@ internal class FileHelper(
         }
     }
 
+    override suspend fun deletePreviousBundle(): Unit = withContext(dispatcher) {
+        if (backupDir.exists()) backupDir.moveAwayAndDelete()
+    }
+
+    override suspend fun removeUnfinishedInstall(): Unit = withContext(dispatcher) {
+        stagingDir.deleteRecursively()
+        tempDir.deleteRecursively()
+    }
+
+    /** The directory is gone at once: should the process end now, nobody finds a part of the bundle in it. */
+    private fun File.moveAwayAndDelete() {
+        tempDir.mkdirs()
+        val deleted = File(tempDir, "$name-${System.nanoTime()}")
+        (if (renameTo(deleted)) deleted else this).deleteRecursively()
+    }
+
     override suspend fun deleteBundle(): Unit = withContext(dispatcher) {
         LingoHubLogger.logger.onDebug("deleting bundle directories")
         // The recovery directories must go too: otherwise readBundle() could
         // resurrect a purged bundle from lingohub-old after an app update.
         stagingDir.deleteRecursively()
+        tempDir.deleteRecursively()
         backupDir.deleteRecursively()
         bundleDir.deleteRecursively()
     }

@@ -10,6 +10,8 @@ import java.util.concurrent.ConcurrentHashMap
 internal class BundleHelper(
     private val readBundle: suspend () -> List<Bundle>? = { LingoHub.fileHelper.readBundle() },
     private val languageMatcher: LanguageMatcher = LanguageMatcher(),
+    private val readPreviousBundle: suspend () -> List<Bundle>? = { LingoHub.fileHelper.readPreviousBundle() },
+    private val deletePreviousBundle: suspend () -> Unit = { LingoHub.fileHelper.deletePreviousBundle() },
     private val createRepository: (Bundle) -> IRepository = ::Repository
 ) {
     // The bundles and the repositories built from them are replaced as one
@@ -19,24 +21,34 @@ internal class BundleHelper(
     private var release: Release? = null
 
     /**
-     * Re-reads the bundle from disk and returns whether there is one to serve. Suspends until the new state is
-     * visible so callers can order "bundle refreshed" strictly before listener notification.
+     * Re-reads the bundle from disk and returns whether it is served. If it can't be read, the previous bundle
+     * is served, and the next app start tries the live one again: it may have more memory left. Suspends until
+     * the new state is visible so callers can order "bundle refreshed" strictly before listener notification.
      */
     suspend fun refresh(): Boolean {
-        release = try {
-            loadRelease()
-        } catch (e: OutOfMemoryError) {
-            if (release == null) tooLarge(e) else loadWithoutPreviousRelease(e)
+        val live = load(readBundle)
+        if (live != null) {
+            release = live
+            deletePreviousBundle()
+            return true
         }
-        return release != null
+        // The release loaded so far is the previous one, unless it had to make room or the app has just started
+        if (release == null) release = load(readPreviousBundle)
+        return false
     }
 
-    /** The previous release takes up memory until the new one is read. Without it the new one may fit. */
-    private suspend fun loadWithoutPreviousRelease(cause: OutOfMemoryError): Release? {
-        LingoHubLogger.warn(cause) { "Not enough memory for the LingoHub package, reading it without the previous one" }
+    private suspend fun load(read: suspend () -> List<Bundle>?): Release? = try {
+        toRelease(read())
+    } catch (e: OutOfMemoryError) {
+        if (release == null) tooLarge(e) else loadWithoutLoadedRelease(read, e)
+    }
+
+    /** The release loaded so far takes up memory until the next one is read. Without it the next one may fit. */
+    private suspend fun loadWithoutLoadedRelease(read: suspend () -> List<Bundle>?, cause: OutOfMemoryError): Release? {
+        LingoHubLogger.warn(cause) { "Not enough memory for the LingoHub package, reading it without the loaded one" }
         release = null
         return try {
-            loadRelease()
+            toRelease(read())
         } catch (e: OutOfMemoryError) {
             tooLarge(e)
         }
@@ -47,7 +59,7 @@ internal class BundleHelper(
         return null
     }
 
-    private suspend fun loadRelease() = readBundle()?.let { Release(it, languageMatcher, createRepository) }
+    private fun toRelease(bundles: List<Bundle>?) = bundles?.let { Release(it, languageMatcher, createRepository) }
 
     /** Null until a release is loaded or when it has no bundle for the language. */
     fun repositoryForLocale(locale: Locale): IRepository? = release?.repositoryFor(locale)
@@ -60,24 +72,18 @@ internal class BundleHelper(
         // By language, script and region: a locale can also carry the user's calendar or number preferences.
         private val matches = ConcurrentHashMap<LanguageTag, Match>()
 
+        // By the language of the bundle, of which a release has one each: `en` serves `en-US` and `en-GB`.
+        private val repositories = ConcurrentHashMap<String, IRepository>()
+
         fun repositoryFor(locale: Locale): IRepository? {
             val tag = LanguageTag.of(locale)
             return (matches[tag] ?: matches.getOrPut(tag) { match(locale) }).repository
         }
 
-        /**
-         * One repository over all bundles that serve the locale, best match first: a key takes the first
-         * bundle that has a text for it, so what `pt-BR` doesn't translate comes from `pt`.
-         */
         private fun match(locale: Locale): Match {
             val serving = languageMatcher.match(bundles, locale)
-            return Match(
-                when (serving.size) {
-                    0 -> null
-                    1 -> createRepositoryOrEmpty(serving.single())
-                    else -> createRepositoryOrEmpty(Bundle(serving.first().iso, serving.flatMap { it.items }))
-                }
-            )
+                .map { bundle -> repositories.getOrPut(bundle.iso) { createRepositoryOrEmpty(bundle) } }
+            return Match(if (serving.size > 1) LanguageChain(serving) else serving.singleOrNull())
         }
 
         /** The app shows its packaged strings in a language whose texts don't fit into the memory either. */
@@ -87,6 +93,17 @@ internal class BundleHelper(
             LingoHubLogger.logger.onError("Not enough memory for the texts of '${bundle.iso}', showing the packaged ones", e)
             object : IRepository {}
         }
+    }
+
+    /**
+     * The languages that serve a locale, best match first: a key takes the first one that has a text for it, so
+     * what `pt-BR` doesn't translate comes from `pt`.
+     */
+    private class LanguageChain(private val languages: List<IRepository>) : IRepository {
+        override fun getText(key: String) = languages.firstNotNullOfOrNull { it.getText(key) }
+        override fun getPlural(key: String, quantityString: String) =
+            languages.firstNotNullOfOrNull { it.getPlural(key, quantityString) }
+        override fun getTextArray(key: String) = languages.firstNotNullOfOrNull { it.getTextArray(key) }
     }
 
     /** What a locale is served with, remembered also when that is nothing. */

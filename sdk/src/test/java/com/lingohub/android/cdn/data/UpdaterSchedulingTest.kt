@@ -33,6 +33,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import retrofit2.HttpException
 import retrofit2.Response
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -44,7 +45,10 @@ import java.util.concurrent.TimeUnit
 @Timeout(10, unit = TimeUnit.SECONDS)
 class UpdaterSchedulingTest : BaseContextTest() {
     private val api: Api = mock()
-    private val fileHelper: IFileHelper = mock { onBlocking { readBundle() } doReturn emptyList() }
+    private val fileHelper: IFileHelper = mock {
+        onBlocking { saveArchive(any()) } doReturn File("release.zip")
+        onBlocking { readBundle() } doReturn emptyList()
+    }
     private val listener = RecordingListener()
     private val storage = InMemorySharedPreferences()
 

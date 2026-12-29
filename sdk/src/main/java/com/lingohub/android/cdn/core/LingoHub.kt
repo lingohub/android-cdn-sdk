@@ -135,13 +135,15 @@ object LingoHub {
         val firstRead = synchronized(configurationLock) { !storedReleaseRequested.also { storedReleaseRequested = true } }
         if (firstRead) storedReleaseGate.close()
         storedReleaseRead = CoroutineScope(diskDispatcher).launch {
-            try {
-                bundleTransitionLock.withLock {
+            bundleTransitionLock.withLock {
+                try {
                     purgeBundleOnAppUpdate()
                     bundleHelper.refresh()
+                } finally {
+                    if (firstRead) storedReleaseGate.open()
                 }
-            } finally {
-                if (firstRead) storedReleaseGate.open()
+                // Lookups don't wait for this, but the update cycles of this configuration do
+                fileHelper.removeUnfinishedInstall()
             }
         }
     }
@@ -252,7 +254,7 @@ object LingoHub {
         // Await the disk read before notifying listeners, so lookups they
         // trigger already resolve against the new release.
         if (!bundleHelper.refresh()) {
-            throw LingoHubSDKError("The new LingoHub bundle can't be read, the app shows its packaged strings.")
+            throw LingoHubSDKError("The new LingoHub bundle can't be read, the app keeps the previous one.")
         }
         LingoHubLogger.logger.onInfo("downloaded new bundle with id: ${bundleInfo.id}")
 

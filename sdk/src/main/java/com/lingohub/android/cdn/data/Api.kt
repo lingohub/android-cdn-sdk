@@ -37,6 +37,8 @@ internal interface Api {
         @Body body: PackageRequest,
     ): Response<BundleInfo>
 
+    /** The body is read from the connection: Retrofit would otherwise hold the whole archive in memory first. */
+    @Streaming
     @GET
     suspend fun downloadBundle(@Url url: String): ResponseBody
 
@@ -59,25 +61,28 @@ internal interface Api {
         }
 
         internal fun buildHttpClient(): OkHttpClient {
-            val loggingInterceptor =
-                HttpLoggingInterceptor { message -> LingoHubLogger.logger.onDebug(sanitizeLogLine(message)) }
-
-            // Only pay the body-buffering cost when logging is actually enabled.
-            loggingInterceptor.setLevel(
-                if (LingoHubLogger.logLevel == LingoHubLogLevel.FULL) {
-                    HttpLoggingInterceptor.Level.BODY
-                } else {
-                    HttpLoggingInterceptor.Level.NONE
-                }
-            )
-            // The bearer key must never end up in logcat, even at FULL.
-            loggingInterceptor.redactHeader("Authorization")
+            // Logging a body holds it in memory as a whole: fine for a check, too much for a release archive
+            val checkLogging = loggingInterceptor(HttpLoggingInterceptor.Level.BODY)
+            val downloadLogging = loggingInterceptor(HttpLoggingInterceptor.Level.HEADERS)
             return OkHttpClient.Builder()
-                .addInterceptor(loggingInterceptor)
+                .addInterceptor { chain ->
+                    (if (chain.request().method == "GET") downloadLogging else checkLogging).intercept(chain)
+                }
                 // Never follow a redirect that changes scheme: the HTTPS
                 // requirement on the bundle URL must hold across redirects too.
                 .followSslRedirects(false)
                 .build()
+        }
+
+        /** Logs only at [LingoHubLogLevel.FULL]. */
+        private fun loggingInterceptor(level: HttpLoggingInterceptor.Level): HttpLoggingInterceptor {
+            val interceptor = HttpLoggingInterceptor { message -> LingoHubLogger.logger.onDebug(sanitizeLogLine(message)) }
+            interceptor.setLevel(
+                if (LingoHubLogger.logLevel == LingoHubLogLevel.FULL) level else HttpLoggingInterceptor.Level.NONE
+            )
+            // The bearer key must never end up in logcat, even at FULL.
+            interceptor.redactHeader("Authorization")
+            return interceptor
         }
     }
 }

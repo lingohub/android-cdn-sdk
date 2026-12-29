@@ -59,7 +59,8 @@ class FileHelperTest {
         assertEquals("de.json", extractedFiles[0].name)
         assertEquals("en.json", extractedFiles[1].name)
         assertFalse(stagingDir.exists(), "staging directory should be gone after install")
-        assertFalse(backupDir.exists(), "backup directory should be gone after install")
+        assertFalse(backupDir.exists(), "there is no previous bundle")
+        assertEquals(emptyList<String>(), leftovers())
     }
 
     @Test
@@ -72,10 +73,65 @@ class FileHelperTest {
     }
 
     @Test
+    fun `the previous bundle stays until the live one was read`() = runTest {
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "Hello"))
+        assertNull(fileHelper.readPreviousBundle())
+
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "Hi there"))
+        assertEquals("Hello", fileHelper.readPreviousBundle()?.greeting())
+
+        fileHelper.deletePreviousBundle()
+        assertNull(fileHelper.readPreviousBundle())
+        assertEquals("Hi there", fileHelper.readBundle()?.greeting())
+        assertEquals(emptyList<String>(), leftovers())
+    }
+
+    @Test
+    fun `a release replaces a live bundle that couldn't be read, and the previous one stays`() = runTest {
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "Hello"))
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "too large"))
+
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "Hi there"))
+
+        assertEquals("Hi there", fileHelper.readBundle()?.greeting())
+        assertEquals("Hello", fileHelper.readPreviousBundle()?.greeting())
+        assertEquals(listOf("lingohub-old/en.json"), leftovers())
+    }
+
+    @Test
+    fun `what an interrupted update left behind is removed, the bundles stay`() = runTest {
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "Hello"))
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "Hi there"))
+        fileHelper.stageBundle(fileHelper.saveArchive(zipWithBundle("en", "greeting", "staged")))
+        fileHelper.saveArchive(zipWithBundle("en", "greeting", "downloaded"))
+        assertEquals(3, leftovers().size)
+
+        FileHelper(tempDir).removeUnfinishedInstall()
+
+        assertEquals(listOf("lingohub-old/en.json"), leftovers())
+        assertEquals("Hi there", fileHelper.readBundle()?.greeting())
+        assertEquals("Hello", fileHelper.readPreviousBundle()?.greeting())
+    }
+
+    @Test
+    fun `an archive can be downloaded while the bundles are read and replaced`() = runTest {
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "Hello"))
+        val archive = fileHelper.saveArchive(zipWithBundle("en", "greeting", "downloaded first"))
+
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "Hi there"))
+        fileHelper.readBundle()
+        fileHelper.deletePreviousBundle()
+
+        fileHelper.stageBundle(archive)
+        fileHelper.activateStagedBundle()
+        assertEquals("downloaded first", fileHelper.readBundle()?.greeting())
+    }
+
+    @Test
     fun `a staged bundle goes live only once activated`() = runTest {
         fileHelper.installBundle(zipWithBundle("en", "greeting", "Hello"))
 
-        fileHelper.stageBundle(zipWithBundle("en", "greeting", "Hi there"))
+        fileHelper.stageBundle(fileHelper.saveArchive(zipWithBundle("en", "greeting", "Hi there")))
         assertEquals("Hello", fileHelper.readBundle()?.single()?.items?.single()?.value)
 
         fileHelper.activateStagedBundle()
@@ -87,7 +143,7 @@ class FileHelperTest {
     fun `a discarded staged bundle leaves the live bundle alone`() = runTest {
         fileHelper.installBundle(zipWithBundle("en", "greeting", "Hello"))
 
-        fileHelper.stageBundle(zipWithBundle("en", "greeting", "Hi there"))
+        fileHelper.stageBundle(fileHelper.saveArchive(zipWithBundle("en", "greeting", "Hi there")))
         fileHelper.discardStagedBundle()
 
         assertEquals("Hello", fileHelper.readBundle()?.single()?.items?.single()?.value)
@@ -164,7 +220,7 @@ class FileHelperTest {
 
         for (length in zipBytes.indices) {
             assertInstallFails(zipBytes.copyOf(length))
-            assertEquals(listOf("lingohub"), tempDir.list()?.toList(), "nothing may be left after $length bytes")
+            assertEquals(emptyList<String>(), leftovers(), "nothing may be left after $length bytes")
         }
 
         assertEquals("Hello", fileHelper.readBundle()?.single()?.items?.single()?.value)
@@ -194,17 +250,24 @@ class FileHelperTest {
 
         assertTrue(closed)
         assertEquals(listOf("en.json"), bundleDir.list()?.toList())
+        assertEquals(emptyList<String>(), leftovers())
     }
 
     @Test
     fun `a download that breaks off leaves nothing behind`() = runTest {
+        var closed = false
         val download = object : InputStream() {
-            override fun read(): Int = throw IOException("connection lost")
+            private var bytes = 0
+            override fun read(): Int = if (bytes++ < 10_000) 'P'.code else throw IOException("connection lost")
+            override fun close() {
+                closed = true
+            }
         }
 
-        assertThrows(IOException::class.java) { runBlocking { fileHelper.stageBundle(download) } }
+        assertThrows(IOException::class.java) { runBlocking { fileHelper.saveArchive(download) } }
 
-        assertEquals(emptyList<String>(), tempDir.list()?.toList())
+        assertTrue(closed)
+        assertEquals(emptyList<String>(), leftovers())
     }
 
     @Test
@@ -226,12 +289,12 @@ class FileHelperTest {
         // Interrupted-install state plus a stale staging leftover.
         assertTrue(bundleDir.renameTo(backupDir))
         stagingDir.mkdirs()
+        fileHelper.saveArchive(zipWithBundle("en", "greeting", "downloaded"))
 
         fileHelper.deleteBundle()
 
         assertEquals(emptyList<Bundle>(), fileHelper.readBundle(), "purged bundle must not be resurrected from lingohub-old")
-        assertFalse(backupDir.exists())
-        assertFalse(stagingDir.exists())
+        assertEquals(emptyList<String>(), tempDir.list()?.toList())
     }
 
     @Test
@@ -363,10 +426,18 @@ class FileHelperTest {
     }
 
     /** Stages and activates a release archive, as an update cycle does. */
-    private suspend fun FileHelper.installBundle(inputStream: InputStream) {
-        stageBundle(inputStream)
+    private suspend fun FileHelper.installBundle(download: InputStream) {
+        stageBundle(saveArchive(download))
         activateStagedBundle()
     }
+
+    /** The files outside the live bundle. */
+    private fun leftovers() = tempDir.walk()
+        .filter { it.isFile && !it.startsWith(bundleDir) }
+        .map { it.toRelativeString(tempDir) }
+        .toList()
+
+    private fun List<Bundle>.greeting() = single().items.single().value
 
     private suspend fun assertInstallFails(zipBytes: ByteArray) {
         try {

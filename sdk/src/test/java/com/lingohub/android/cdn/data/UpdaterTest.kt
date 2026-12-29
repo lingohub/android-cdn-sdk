@@ -36,13 +36,18 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import retrofit2.Response
+import java.io.File
 import kotlin.coroutines.CoroutineContext
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class UpdaterTest : BaseContextTest() {
     private val api: Api = mock()
     private val preferences: IPreferences = mock()
-    private val fileHelper: IFileHelper = mock { onBlocking { readBundle() } doReturn emptyList() }
+    private val archive = File("release.zip")
+    private val fileHelper: IFileHelper = mock {
+        onBlocking { saveArchive(any()) } doReturn archive
+        onBlocking { readBundle() } doReturn emptyList()
+    }
 
     private val testDispatcher = UnconfinedTestDispatcher()
 
@@ -78,7 +83,7 @@ class UpdaterTest : BaseContextTest() {
             whenever(api.getBundleInfo(any(), any())).thenReturn(mockedBundle)
             whenever(api.downloadBundle(any())).thenReturn(downloadResponse)
             LingoHub.updater.update()
-            verify(fileHelper, times(1)).stageBundle(any())
+            verify(fileHelper, times(1)).stageBundle(archive)
             verify(fileHelper, times(1)).activateStagedBundle()
         }
     }

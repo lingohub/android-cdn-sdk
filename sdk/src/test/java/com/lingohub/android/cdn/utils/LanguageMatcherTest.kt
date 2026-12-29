@@ -30,6 +30,10 @@ class LanguageMatcherTest {
         "no-NO, nb, '', NO",
         "ro, ro, '', ''",
         "ro-rRO, ro, '', RO",
+        // What follows a single letter are preferences of the user, not a script or region
+        "zh-Hant-TW-u-nu-hans, zh, Hant, TW",
+        "de-u-co-phonebk, de, '', ''",
+        "en-US-x-gb, en, '', US",
         "'', '', '', ''"
     )
     fun `reads every way to name a language`(code: String, language: String, script: String, region: String) {
@@ -67,6 +71,7 @@ class LanguageMatcherTest {
             // Never another script
             "zh-TW | zh zh-Hans zh-CN | ''",
             "zh-Hant-TW | zh-CN zh-HK zh-Hant | zh-Hant zh-HK",
+            "zh-Hant-TW-u-nu-hans | zh-CN zh-TW | zh-TW",
             "zh-Hant-MO | zh-TW zh-HK | zh-HK zh-TW",
             "zh-Hans-SG | zh-TW zh-CN zh | zh zh-CN",
             "zh-CN | zh-TW zh-Hans | zh-Hans",

@@ -36,6 +36,6 @@ class TestApplication : Application() {
         val release = File(filesDir, "lingohub").apply { deleteRecursively(); mkdirs() }
         val item = Item(key = "lh_test_first_lookup", type = "TEXT", value = "First lookup from the release")
         File(release, "strings.json")
-            .writeText(Json.encodeToString(listOf(Bundle(Locale.getDefault().language, listOf(item)))))
+            .writeText(Json.encodeToString(listOf(Bundle(Locale.getDefault().toLanguageTag(), listOf(item)))))
     }
 }

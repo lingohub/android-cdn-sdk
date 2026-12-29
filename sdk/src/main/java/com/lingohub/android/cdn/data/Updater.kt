@@ -16,8 +16,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.ResponseBody
 import retrofit2.HttpException
+import java.io.File
 import java.util.Date
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -44,13 +44,15 @@ internal class Updater(
     private val updateInFlight = AtomicBoolean(false)
 
     fun update() {
+        // The configuration the app has now: it can configure the SDK again before the cycle starts
+        val context = CycleContext.current()
         if (!updateInFlight.compareAndSet(false, true)) {
             LingoHubLogger.logger.onInfo("bundle update already in progress, skipping")
             return
         }
         scope.launch {
             try {
-                runUpdate()
+                runUpdate(context)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: CycleSuperseded) {
@@ -71,10 +73,10 @@ internal class Updater(
         }
     }
 
-    private suspend fun runUpdate() {
-        // Reports the installed release to the CDN, so a release of an older app version must be gone by then
+    private suspend fun runUpdate(context: CycleContext) {
+        // The check reports the installed release to the CDN, so a release of an older app version must be gone by then
         LingoHub.storedReleaseRead.join()
-        val context = CycleContext.current()
+        context.ensureCurrent()
         val schedule = LingoHub.preferences.getUpdateSchedule(context.scope)
         when (val decision = schedule.decide(clock(), LingoHub.minimumCheckIntervalMs)) {
             is UpdateSchedule.Decision.Paused -> {
@@ -103,10 +105,10 @@ internal class Updater(
     }
 
     /**
-     * The configuration an update cycle runs with, captured when it starts: every request of the cycle is
-     * sent with it, and its answers are recorded under its scope. The cycle belongs to the [generation] of
-     * the configuration: once the app calls `configure()` again, the cycle stops without changes, see
-     * [CycleSuperseded].
+     * The configuration an update cycle runs with, captured when the app asks for the update: every request
+     * of the cycle is sent with it, and its answers are recorded under its scope. The cycle belongs to the
+     * [generation] of the configuration: once the app calls `configure()` again, the cycle stops without
+     * changes, see [CycleSuperseded].
      */
     private data class CycleContext(
         val generation: Long,
@@ -150,7 +152,9 @@ internal class Updater(
         suspend fun run() {
             var bundleInfo = check(retryingServerErrors = true) ?: return
             context.ensureCurrent()
-            val bundle = try {
+            // The download stays outside the lock; the disk transition (install,
+            // refresh, metadata) must not interleave with the startup purge/refresh.
+            val archive = try {
                 download(bundleInfo)
             } catch (e: HttpException) {
                 context.ensureCurrent()
@@ -159,10 +163,8 @@ internal class Updater(
                 context.ensureCurrent()
                 download(bundleInfo)
             }
-            // The download stays outside the lock; the disk transition (install,
-            // refresh, metadata) must not interleave with the startup purge/refresh.
             LingoHub.bundleTransitionLock.withLock {
-                LingoHub.fileHelper.stageBundle(bundle.byteStream())
+                LingoHub.fileHelper.stageBundle(archive)
                 activate(bundleInfo)
                 LingoHub.onBundleUpdated(bundleInfo)
             }
@@ -257,13 +259,13 @@ internal class Updater(
         }
     }
 
-    /** Downloads a release archive, over HTTPS only. */
-    private suspend fun download(bundleInfo: BundleInfo): ResponseBody {
+    /** Downloads a release archive to a file, over HTTPS only. */
+    private suspend fun download(bundleInfo: BundleInfo): File {
         val downloadUrl = bundleInfo.filesUrl.toHttpUrlOrNull()
         if (downloadUrl == null || downloadUrl.scheme != "https") {
             throw LingoHubSDKError("Error loading LingoHub package: refusing bundle download from non-HTTPS URL")
         }
-        return api.downloadBundle(downloadUrl.toString())
+        return LingoHub.fileHelper.saveArchive(api.downloadBundle(downloadUrl.toString()).byteStream())
     }
 
     private fun checkError(code: Int, codes: List<String>, problem: CdnErrorResponse?): LingoHubSDKError {

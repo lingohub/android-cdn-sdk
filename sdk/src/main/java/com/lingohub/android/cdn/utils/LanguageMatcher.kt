@@ -19,7 +19,8 @@ internal data class LanguageTag(val language: String, val script: String = "", v
         fun of(locale: Locale) = of(locale.language, locale.script, locale.country)
 
         fun parse(code: String): LanguageTag {
-            val parts = code.removePrefix("b+").split(separators)
+            // A single letter starts an extension, such as the numbers in "zh-Hant-TW-u-nu-hans"
+            val parts = code.removePrefix("b+").split(separators).takeWhile { it.length != 1 }
             var script = ""
             var region = ""
             for (part in parts.drop(1)) {
@@ -31,7 +32,7 @@ internal data class LanguageTag(val language: String, val script: String = "", v
                     part.length == 3 && part.startsWith("r", ignoreCase = true) -> region = part.drop(1)
                 }
             }
-            return of(parts.first(), script, region)
+            return of(parts.firstOrNull().orEmpty(), script, region)
         }
 
         private fun of(language: String, script: String, region: String): LanguageTag {

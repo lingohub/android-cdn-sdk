@@ -1,11 +1,13 @@
 package com.lingohub.android.cdn.utils
 
+import com.lingohub.android.cdn.data.IRepository
 import com.lingohub.android.cdn.data.Repository
 import com.lingohub.android.cdn.data.model.Bundle
 import com.lingohub.android.cdn.data.model.Item
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -23,8 +25,19 @@ class BundleHelperTest {
     // What the bundle directory on disk holds.
     @Volatile
     private var bundlesOnDisk: List<Bundle>? = null
-    private val languageMatcher = LanguageMatcher(LanguageMatcherTest::likelySubtags)
-    private val bundleHelper = BundleHelper({ bundlesOnDisk }, languageMatcher)
+    private var previousBundlesOnDisk: List<Bundle>? = null
+    private val bundleHelper = createBundleHelper()
+
+    private fun createBundleHelper(
+        readBundle: suspend () -> List<Bundle>? = { bundlesOnDisk },
+        createRepository: (Bundle) -> IRepository = ::Repository
+    ) = BundleHelper(
+        readBundle = readBundle,
+        languageMatcher = LanguageMatcher(LanguageMatcherTest::likelySubtags),
+        readPreviousBundle = { previousBundlesOnDisk },
+        deletePreviousBundle = { previousBundlesOnDisk = null },
+        createRepository = createRepository
+    )
 
     @Test
     fun `no release is served before the first refresh`() {
@@ -57,7 +70,7 @@ class BundleHelperTest {
     fun `a release that doesn't fit next to the previous one is read again without it`() = runBlocking {
         val previousReleaseServed = mutableListOf<Boolean>()
         lateinit var helper: BundleHelper
-        helper = BundleHelper(languageMatcher = languageMatcher, readBundle = {
+        helper = createBundleHelper(readBundle = {
             val served = helper.repositoryForLocale(Locale.ENGLISH) != null
             previousReleaseServed += served
             if (served) throw OutOfMemoryError() else bundlesOnDisk
@@ -73,27 +86,63 @@ class BundleHelperTest {
     }
 
     @Test
-    fun `a release that is too large for the memory leaves the packaged strings`() = runBlocking {
-        var tooLarge = false
+    fun `a release that is too large for the memory leaves the previous one`() = runBlocking {
         var reads = 0
-        val helper = BundleHelper(languageMatcher = languageMatcher, readBundle = { reads++; if (tooLarge) throw OutOfMemoryError() else bundlesOnDisk })
+        val helper = createBundleHelper(readBundle = { reads++; bundlesOnDisk ?: throw OutOfMemoryError() })
         bundlesOnDisk = release("en", "v1")
         helper.refresh()
 
-        tooLarge = true
+        // An update activates a release that is too large
+        previousBundlesOnDisk = bundlesOnDisk
+        bundlesOnDisk = null
         assertFalse(helper.refresh())
-        assertNull(helper.repositoryForLocale(Locale.ENGLISH))
+        assertEquals("Hello v1", helper.repositoryForLocale(Locale.ENGLISH)?.getText(GREETING))
         assertEquals(3, reads)
+        assertNotNull(previousBundlesOnDisk, "the next app start needs it")
 
-        // Without a previous release a second attempt would end the same way.
+        // The next one fits
+        bundlesOnDisk = release("en", "v3")
+        assertTrue(helper.refresh())
+        assertEquals("Hello v3", helper.repositoryForLocale(Locale.ENGLISH)?.getText(GREETING))
+        assertNull(previousBundlesOnDisk)
+    }
+
+    @Test
+    fun `an app that starts with a release too large for the memory serves the previous one`() = runBlocking {
+        var reads = 0
+        val helper = createBundleHelper(readBundle = { reads++; throw OutOfMemoryError() })
+        previousBundlesOnDisk = release("en", "v1")
+
         assertFalse(helper.refresh())
-        assertEquals(4, reads)
+
+        assertEquals("Hello v1", helper.repositoryForLocale(Locale.ENGLISH)?.getText(GREETING))
+        assertEquals(1, reads, "nothing loaded that a second attempt could do without")
+    }
+
+    @Test
+    fun `without a previous release, one that is too large leaves the packaged strings`() = runBlocking {
+        val helper = createBundleHelper(readBundle = { throw OutOfMemoryError() })
+
+        assertFalse(helper.refresh())
+
+        assertNull(helper.repositoryForLocale(Locale.ENGLISH))
+    }
+
+    @Test
+    fun `a release that can't be read leaves the loaded one`() = runBlocking {
+        bundlesOnDisk = release("en", "v1")
+        bundleHelper.refresh()
+
+        bundlesOnDisk = null
+
+        assertFalse(bundleHelper.refresh())
+        assertEquals("Hello v1", bundleHelper.repositoryForLocale(Locale.ENGLISH)?.getText(GREETING))
     }
 
     @Test
     fun `a language whose texts don't fit into the memory shows the packaged strings`() = runBlocking {
         var attempts = 0
-        val helper = BundleHelper(languageMatcher = languageMatcher, readBundle = { bundlesOnDisk }, createRepository = {
+        val helper = createBundleHelper(createRepository = {
             attempts++
             throw OutOfMemoryError()
         })
@@ -102,6 +151,27 @@ class BundleHelperTest {
 
         repeat(2) { assertNull(helper.repositoryForLocale(Locale.ENGLISH)?.getText(GREETING)) }
         assertEquals(1, attempts)
+    }
+
+    @Test
+    fun `a regional language that doesn't fit into the memory leaves the general one`() = runBlocking {
+        val helper = createBundleHelper(createRepository = { if (it.iso == "pt-BR") throw OutOfMemoryError() else Repository(it) })
+        bundlesOnDisk = release("pt", "pt") + release("pt-BR", "pt-BR")
+        helper.refresh()
+
+        assertEquals("Hello pt", helper.repositoryForLocale(Locale.forLanguageTag("pt-BR"))?.getText(GREETING))
+    }
+
+    @Test
+    fun `serving several languages takes no more memory than each of them`() = runBlocking {
+        val built = mutableListOf<String>()
+        val helper = createBundleHelper(createRepository = { built += it.iso; Repository(it) })
+        bundlesOnDisk = release("pt", "pt") + release("pt-BR", "pt-BR") + release("pt-PT", "pt-PT")
+        helper.refresh()
+
+        for (locale in listOf("pt-BR", "pt-PT", "pt", "pt-AO")) helper.repositoryForLocale(Locale.forLanguageTag(locale))?.getText(GREETING)
+
+        assertEquals(listOf("pt", "pt-BR", "pt-PT"), built.sorted())
     }
 
     @Test
@@ -132,6 +202,20 @@ class BundleHelperTest {
     }
 
     @Test
+    fun `a plural of the region comes first, also where the release has it as a plain text`() = runBlocking {
+        bundlesOnDisk = listOf(
+            Bundle("pt", listOf(plural("trips_one"), plural("trips_other"))),
+            Bundle("pt-BR", listOf(text("trips_one", "uma viagem")))
+        )
+        bundleHelper.refresh()
+
+        val repository = bundleHelper.repositoryForLocale(Locale.forLanguageTag("pt-BR"))
+        assertEquals("uma viagem", repository?.getPlural("trips", "one"))
+        assertEquals("trips_other", repository?.getPlural("trips", "other"))
+        assertNull(repository?.getPlural("trips", "many"))
+    }
+
+    @Test
     fun `locales that differ only in user preferences share a repository`() = runBlocking {
         bundlesOnDisk = release("en", "v1")
         bundleHelper.refresh()
@@ -147,7 +231,7 @@ class BundleHelperTest {
     fun `a repository still being built from the previous release is not served after a refresh`() = runBlocking {
         val building = CountDownLatch(1)
         val finishBuilding = CountDownLatch(1)
-        val helper = BundleHelper({ bundlesOnDisk }, languageMatcher) { bundle ->
+        val helper = createBundleHelper { bundle ->
             if (bundle.items.single().value == "Hello v1") {
                 building.countDown()
                 finishBuilding.await(5, TimeUnit.SECONDS)

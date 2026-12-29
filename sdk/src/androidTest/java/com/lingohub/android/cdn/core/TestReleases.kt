@@ -40,7 +40,7 @@ internal fun installRelease(bundles: List<Bundle>) = runBlocking {
     )
 
     LingoHub.bundleTransitionLock.withLock {
-        LingoHub.fileHelper.stageBundle(archive.inputStream())
+        LingoHub.fileHelper.stageBundle(LingoHub.fileHelper.saveArchive(archive.inputStream()))
         val activated = LingoHub.runIfConfigured(LingoHub.configurationGeneration) {
             LingoHub.fileHelper.activateStagedBundle()
             LingoHub.preferences.saveBundleMetadata(BundleMetadata(release.id, LingoHub.appVersionName))
