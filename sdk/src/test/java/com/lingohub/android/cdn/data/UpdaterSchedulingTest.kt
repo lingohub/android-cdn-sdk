@@ -4,6 +4,7 @@ import android.content.pm.ApplicationInfo
 import com.lingohub.android.cdn.core.BaseContextTest
 import com.lingohub.android.cdn.core.LingoHub
 import com.lingohub.android.cdn.core.LingoHubSDKError
+import com.lingohub.android.cdn.data.model.Bundle
 import com.lingohub.android.cdn.data.model.BundleInfo
 import com.lingohub.android.cdn.data.model.Environment
 import com.lingohub.android.cdn.utils.InMemorySharedPreferences
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.inOrder
@@ -32,6 +34,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import retrofit2.HttpException
 import retrofit2.Response
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -43,7 +46,10 @@ import java.util.concurrent.TimeUnit
 @Timeout(10, unit = TimeUnit.SECONDS)
 class UpdaterSchedulingTest : BaseContextTest() {
     private val api: Api = mock()
-    private val fileHelper: IFileHelper = mock()
+    private val fileHelper: IFileHelper = mock {
+        onBlocking { saveArchive(any()) } doReturn File("release.zip")
+        onBlocking { readBundle() } doReturn emptyList()
+    }
     private val listener = RecordingListener()
     private val storage = InMemorySharedPreferences()
 
@@ -281,17 +287,20 @@ class UpdaterSchedulingTest : BaseContextTest() {
 
         // Staging is checked all the same, and its 429 pauses staging
         LingoHub.environment = Environment.STAGING
+        relaunch()
         LingoHub.update()
         verify(api, times(2)).getBundleInfo(any(), any())
         assertEquals(listOf(429), listener.failures.map { it.statusCode })
 
         // Another CDN key is checked despite that pause
         LingoHub.apiKey = "lh-cdn_another-key"
+        relaunch()
         LingoHub.update()
         verify(api, times(3)).getBundleInfo(any(), any())
 
         // As is the next environment switch, while the interval of the last one runs
         LingoHub.environment = Environment.TEST
+        relaunch()
         LingoHub.update()
         verify(api, times(4)).getBundleInfo(any(), any())
         assertEquals(1, listener.failures.size)
@@ -354,6 +363,29 @@ class UpdaterSchedulingTest : BaseContextTest() {
 
         assertEquals(emptyList<LingoHubSDKError>(), listener.failures)
         assertNull(storedSchedule.cooldown, "The TEST pause must not replace the staging schedule")
+    }
+
+    @Test
+    fun `a release that is already live is reported although the app configured the SDK again`() = runTest {
+        whenever(api.getBundleInfo(any(), any())).thenReturn(release(id = "test-release"))
+        whenever(api.downloadBundle(any())).thenReturn("bundle".toResponseBody())
+        var configuredAgain = false
+        whenever(fileHelper.readBundle()).thenAnswer {
+            if (!configuredAgain) {
+                configuredAgain = true
+                // The app configures staging while the new release is read
+                LingoHub.configure(baseContext, "lh-cdn_staging-key", Environment.STAGING)
+                LingoHub.fileHelper = fileHelper
+            }
+            emptyList<Bundle>()
+        }
+
+        LingoHub.update()
+        awaitBundleTransitions()
+
+        assertEquals(1, listener.updates, "The app shows other texts now")
+        assertEquals(emptyList<LingoHubSDKError>(), listener.failures)
+        assertNull(storedSchedule.lastSuccessfulUpdateMs, "Nothing recorded for staging, which has not been checked")
     }
 
     // --- Client errors ---

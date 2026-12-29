@@ -20,11 +20,18 @@ import com.lingohub.android.cdn.data.IPreferences
 import com.lingohub.android.cdn.data.IRepository
 import com.lingohub.android.cdn.data.LingoHubScope
 import com.lingohub.android.cdn.data.Preferences
+import com.lingohub.android.cdn.data.StoredReleaseGate
 import com.lingohub.android.cdn.data.UpdatePolicy
 import com.lingohub.android.cdn.data.Updater
+import com.lingohub.android.cdn.data.diskDispatcher
 import dev.b3nedikt.viewpump.ViewPump
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.*
 import java.util.concurrent.TimeUnit
 
@@ -35,6 +42,9 @@ object LingoHub {
     internal lateinit var appVersionName: String
     internal lateinit var packageName: String
     internal lateinit var api: Api
+
+    // Set last by configure(), which can run while another thread calls update()
+    @Volatile
     internal lateinit var updater: Updater
     internal lateinit var preferences: IPreferences
 
@@ -48,6 +58,15 @@ object LingoHub {
     // Created up front: wrapped contexts look up strings before configure()
     // runs and then simply see no release until the first refresh.
     private val bundleHelper = BundleHelper()
+
+    // Lookups after the first configure() of the process wait here until the stored release is read.
+    // A later configure() doesn't hold them back: they keep getting the release that is loaded.
+    private val storedReleaseGate = StoredReleaseGate()
+
+    /** Reads the stored release after configure(). Update cycles start when it is done, see [Updater]. */
+    @Volatile
+    internal var storedReleaseRead: Job = Job().apply { complete() }
+        private set
     private val emptyRepository: IRepository = object : IRepository {}
 
     // Serializes every bundle state transition (app-version purge, initial
@@ -62,6 +81,8 @@ object LingoHub {
     @Volatile
     internal var configurationGeneration = 0L
         private set
+
+    private var storedReleaseRequested = false
 
     // Add UpdateManager instance
     private val updateManager by lazy { UpdateManager.getInstance() }
@@ -104,14 +125,33 @@ object LingoHub {
         fileHelper = FileHelper(context.filesDir)
 
         this.api = Api.Companion.build()
-        this.updater = Updater(LingoHubScope())
 
         ViewPump.init(InflationInterceptor)
 
-        updater.scope.launch {
+        readStoredRelease()
+
+        // Last, and with the whole configuration: until then, update() on another thread gets the updater of the
+        // configuration before, whose cycles stop
+        this.updater = Updater(LingoHubScope())
+    }
+
+    /**
+     * Reads the release stored on the device, away from the main thread: that one is busy until the first
+     * screen is up, and waits in its first lookup for the release to be read.
+     */
+    private fun readStoredRelease() {
+        val firstRead = synchronized(configurationLock) { !storedReleaseRequested.also { storedReleaseRequested = true } }
+        if (firstRead) storedReleaseGate.close()
+        storedReleaseRead = CoroutineScope(diskDispatcher).launch {
             bundleTransitionLock.withLock {
-                purgeBundleOnAppUpdate()
-                bundleHelper.refresh()
+                try {
+                    purgeBundleOnAppUpdate()
+                    bundleHelper.refresh(replacesLoaded = false)
+                } finally {
+                    if (firstRead) storedReleaseGate.open()
+                }
+                // Lookups don't wait for this, but the update cycles of this configuration do
+                fileHelper.removeUnfinishedInstall()
             }
         }
     }
@@ -144,8 +184,8 @@ object LingoHub {
      * for the full pattern.
      *
      * Safe to call before [configure] (lookups return the packaged strings
-     * until a release is loaded) and from any thread. Wrapping a wrapped
-     * context returns it unchanged.
+     * until then) and from any thread. Wrapping a wrapped context returns it
+     * unchanged.
      */
     @Keep
     @JvmStatic
@@ -217,11 +257,16 @@ object LingoHub {
         true
     }
 
-    /** Serves a release an update cycle just activated (see Updater) and tells the listeners. */
-    internal suspend fun onBundleUpdated(bundleInfo: BundleInfo) {
+    /**
+     * Serves a release an update cycle just activated (see Updater) and tells the listeners. What its lookups
+     * need is built on [dispatcher]: that takes too long for the main thread.
+     */
+    internal suspend fun onBundleUpdated(bundleInfo: BundleInfo, dispatcher: CoroutineDispatcher) {
         // Await the disk read before notifying listeners, so lookups they
         // trigger already resolve against the new release.
-        bundleHelper.refresh()
+        if (!withContext(dispatcher) { bundleHelper.refresh(replacesLoaded = true) }) {
+            throw LingoHubSDKError("The new LingoHub bundle can't be read, the app keeps the previous one.")
+        }
         LingoHubLogger.logger.onInfo("downloaded new bundle with id: ${bundleInfo.id}")
 
         updateManager.notifyDataChanged()
@@ -237,16 +282,17 @@ object LingoHub {
         if (bundleAppVersion != null && bundleAppVersion != currentAppVersion) {
             LingoHubLogger.logger.onInfo("bundle update required due to app version change $bundleAppVersion to $currentAppVersion")
             LingoHubLogger.logger.onInfo("app has been updated to $currentAppVersion, clearing local bundle (for app version $bundleAppVersion)")
-            // Clear the metadata before the first suspension point so an
-            // update started right after configure() reports no stale
-            // clientRelease to the server.
+            // An update started right after configure() waits for this, so it
+            // reports no stale clientRelease to the server.
             preferences.clearBundleMetadata()
             fileHelper.deleteBundle()
         }
     }
 
-    internal fun getRepository(locale: Locale): IRepository =
-        bundleHelper.repositoryForLocale(locale) ?: emptyRepository
+    internal fun getRepository(locale: Locale): IRepository {
+        storedReleaseGate.await()
+        return bundleHelper.repositoryForLocale(locale) ?: emptyRepository
+    }
 
     @Keep
     @JvmStatic

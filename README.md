@@ -185,6 +185,19 @@ LingoHub.setLocale(Locale.GERMAN)
 
 Already-rendered screens don't re-render themselves: recreate the Activity, or drive your Compose UI from a locale state as shown in the [sample app](sample/src/main/java/com/lingohub/android/cdn/example/MainActivity.kt). `LingoHub.getCurrentLocale()` returns the active locale — use it to initialize that state so it survives Activity recreation.
 
+### Which language of a release is used
+
+For each string, the SDK picks the language the way Android does for the strings in your APK:
+
+1. The exact language and region of the locale, for example `pt-BR`.
+2. The general language, `pt`.
+3. Another region of the same language, `pt-PT`.
+
+A string that isn't translated in `pt-BR` therefore comes from `pt` before the SDK falls back to your APK. Users in Latin America get Latin American Spanish (`es-419`) before `es`.
+
+* `pt-BR`, `pt_BR` and Android's folder names `pt-rBR` and `b+pt+BR` name the same language. So do old and new codes, such as `iw` and `he` or `in` and `id`.
+* Languages written in different scripts are never mixed. `zh` stands for Simplified Chinese: publish `zh-TW` or `zh-Hant` for users of Traditional Chinese.
+
 ### Update notifications
 
 Implement `LingoHubUpdateListener` to react when a new translation bundle has been downloaded. Recreating the Activity is the simplest way to apply updates immediately — make sure your Activity state survives recreation:
@@ -307,7 +320,7 @@ class ReminderReceiver : BroadcastReceiver() {
 ```
 
 * Override `getResources()` — don't pass `LingoHub.wrap(base)` to `super.attachBaseContext(...)`. Android requires the application's base context to be its own implementation when it delivers broadcasts to receivers declared in the manifest (Firebase Messaging and WorkManager declare some), so wrapping it crashes the app with a `ClassCastException`.
-* Wrapped contexts are safe to use before `LingoHub.configure()` runs — they return the strings packaged in your APK until a release is available — and from any thread. They follow `LingoHub.setLocale(...)`, pick up a new release with the next lookup, and follow configuration changes such as a new system language or dark mode, including the `application.resources` a long-lived helper keeps.
+* Wrapped contexts are safe to use before `LingoHub.configure()` runs — they return the strings packaged in your APK until then — and from any thread. They follow `LingoHub.setLocale(...)`, pick up a new release with the next lookup, and follow configuration changes such as a new system language or dark mode, including the `application.resources` a long-lived helper keeps.
 * For any other context, wrap it where you read the string: `LingoHub.wrap(context).getString(R.string.your_string)`. This includes contexts created with `createConfigurationContext(...)`, for example by `ContextCompat.getContextForLanguage(...)`. Keep a wrapped context you use repeatedly instead of wrapping it on every call.
 * Downloaded strings are always in LingoHub's language: the one you pass to `LingoHub.setLocale(...)`, otherwise the app's current default locale (`Locale.getDefault()`). A context created for another language, with `createConfigurationContext(...)` or `ContextCompat.getContextForLanguage(...)`, changes only which packaged strings serve as the fallback.
 
@@ -361,7 +374,7 @@ The SDK paces update checks and handles failed ones on its own, with the same po
 | Download failure (expired download URL, `5xx` from storage) | One fresh check to get a new download URL, then no further attempt until the next `update()` call. |
 | Minimum interval between checks | After a successful check, `update()` doesn't contact the CDN for 15 minutes (no interval in debug builds). Configurable, see [Reduce network requests](#reduce-network-requests). |
 
-Pauses and the minimum interval are stored on the device and survive app restarts. A new app version, another environment, or another CDN key starts without them. No pause lasts longer than 24 hours, whatever `Retry-After` asks for. An update check that is running when your app calls `configure()` again stops at its next step without changes: it sends no further request, installs nothing, records nothing and reports nothing. The next `update()` call checks with the new configuration. "Logged once" refers to the SDK's error message: with full logging enabled, the request trace still lists every request.
+Pauses and the minimum interval are stored on the device and survive app restarts. A new app version, another environment, or another CDN key starts without them. No pause lasts longer than 24 hours, whatever `Retry-After` asks for. An update check that is running when your app calls `configure()` again stops at its next step without changes: it sends no further request, installs nothing, records nothing and reports nothing. Only a release it has already installed is still reported to `onUpdate`. The next `update()` call checks with the new configuration. "Logged once" refers to the SDK's error message: with full logging enabled, the request trace still lists every request.
 
 While update checks are paused, `LingoHub.update()` reports the failure that caused the pause to `onFailure`, with its status code and error codes, without contacting the CDN. Within the minimum interval, it returns without calling your listener.
 
