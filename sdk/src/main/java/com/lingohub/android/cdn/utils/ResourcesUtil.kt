@@ -129,10 +129,9 @@ internal class ResourcesUtil(
         val result = try {
             String.format(currentLocale(), text, *formatArgs)
         } catch (e: IllegalFormatException) {
-            val packagedText = base.getQuantityString(id, quantity)
-            if (text == packagedText) throw e
             warnAboutBrokenText(getResourceKey(id), e)
-            String.format(currentLocale(), packagedText, *formatArgs)
+            // Throws for a mistake in the packaged string, and does the same as here if it is a copy, too
+            base.getQuantityString(id, quantity, *formatArgs)
         }
         LingoHubLogger.debug { "$TAG, getQuantityString: formatted=$result, args=${formatArgs.joinToString()}" }
         return result

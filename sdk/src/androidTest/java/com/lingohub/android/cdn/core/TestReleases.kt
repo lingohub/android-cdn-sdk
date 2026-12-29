@@ -4,6 +4,7 @@ import com.lingohub.android.cdn.data.model.Bundle
 import com.lingohub.android.cdn.data.model.BundleInfo
 import com.lingohub.android.cdn.data.model.BundleMetadata
 import com.lingohub.android.cdn.data.model.Item
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
@@ -46,6 +47,6 @@ internal fun installRelease(bundles: List<Bundle>) = runBlocking {
             LingoHub.preferences.saveBundleMetadata(BundleMetadata(release.id, LingoHub.appVersionName))
         }
         check(activated) { "the SDK was configured again while the release was installed" }
-        LingoHub.onBundleUpdated(release)
+        LingoHub.onBundleUpdated(release, Dispatchers.IO)
     }
 }

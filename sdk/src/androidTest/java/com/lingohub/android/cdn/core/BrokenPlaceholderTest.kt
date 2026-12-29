@@ -44,6 +44,17 @@ class BrokenPlaceholderTest {
         assertEquals("3 messages (APK)", resources.getQuantityString(R.plurals.lh_test_messages, 3, 3))
     }
 
+    /** The resources of an Application that returns translated ones, and is then wrapped: a copy of a copy. */
+    @Test
+    fun aBrokenTextShowsThePackagedOneAlsoInAWrappedApplication() {
+        val wrapped = LingoHub.wrap(context.applicationContext).resources
+        installRelease("en", text("lh_test_welcome", "Welcome, %y"), plural("lh_test_messages", "other", "%y new messages"))
+
+        assertEquals("Welcome, Alex (APK)", wrapped.getString(R.string.lh_test_welcome, "Alex"))
+        assertEquals("3 messages (APK)", wrapped.getQuantityString(R.plurals.lh_test_messages, 3, 3))
+        assertThrows(IllegalFormatException::class.java) { wrapped.getQuantityString(R.plurals.lh_test_messages, 3, "three") }
+    }
+
     @Test
     fun wrongArgumentsThrowAsWithoutTheSdk() {
         installRelease("en", text("lh_test_welcome", "Welcome back, %1\$s"), plural("lh_test_messages", "other", "%d new messages"))

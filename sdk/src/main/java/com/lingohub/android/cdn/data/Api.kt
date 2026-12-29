@@ -10,6 +10,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody
 import okhttp3.ResponseBody
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.logging.HttpLoggingInterceptor
 import okio.BufferedSink
 import retrofit2.Converter
@@ -66,12 +67,20 @@ internal interface Api {
             val downloadLogging = loggingInterceptor(HttpLoggingInterceptor.Level.HEADERS)
             return OkHttpClient.Builder()
                 .addInterceptor { chain ->
-                    (if (chain.request().method == "GET") downloadLogging else checkLogging).intercept(chain)
+                    if (chain.request().method != "GET") return@addInterceptor checkLogging.intercept(chain)
+                    val response = downloadLogging.intercept(chain)
+                    if (response.isSuccessful) response else response.withoutBody()
                 }
                 // Never follow a redirect that changes scheme: the HTTPS
                 // requirement on the bundle URL must hold across redirects too.
                 .followSslRedirects(false)
                 .build()
+        }
+
+        /** Nobody reads the error page of a download, and Retrofit would hold it in memory as a whole, however large. */
+        private fun okhttp3.Response.withoutBody(): okhttp3.Response {
+            close()
+            return newBuilder().body("".toResponseBody()).build()
         }
 
         /** Logs only at [LingoHubLogLevel.FULL]. */

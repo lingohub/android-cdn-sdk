@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -325,6 +326,31 @@ class FileHelperTest {
         assertEquals("Hello", result?.single()?.items?.single()?.value)
         assertTrue(bundleDir.exists(), "recovered bundle should be live again")
         assertFalse(backupDir.exists())
+    }
+
+    @Test
+    fun `a live bundle whose directory can't be read is not an empty one`() = runTest {
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "Hello"))
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "Hi there"))
+        bundleDir.deleteRecursively()
+        bundleDir.writeText("not a directory")
+
+        assertNull(fileHelper.readBundle())
+        assertEquals("Hello", fileHelper.readPreviousBundle()?.greeting())
+    }
+
+    @Test
+    fun `a bundle that can't be recovered is not an empty one`() = runTest {
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "Hello"))
+        assertTrue(bundleDir.renameTo(backupDir))
+        assumeTrue(tempDir.setWritable(false) && !File(tempDir, "probe").mkdir(), "this user can write everywhere")
+
+        try {
+            assertNull(fileHelper.readBundle())
+            assertEquals("Hello", fileHelper.readPreviousBundle()?.greeting())
+        } finally {
+            tempDir.setWritable(true)
+        }
     }
 
     @Test

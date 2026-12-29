@@ -25,11 +25,13 @@ import com.lingohub.android.cdn.data.UpdatePolicy
 import com.lingohub.android.cdn.data.Updater
 import com.lingohub.android.cdn.data.diskDispatcher
 import dev.b3nedikt.viewpump.ViewPump
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.*
 import java.util.concurrent.TimeUnit
 
@@ -40,6 +42,9 @@ object LingoHub {
     internal lateinit var appVersionName: String
     internal lateinit var packageName: String
     internal lateinit var api: Api
+
+    // Set last by configure(), which can run while another thread calls update()
+    @Volatile
     internal lateinit var updater: Updater
     internal lateinit var preferences: IPreferences
 
@@ -120,11 +125,14 @@ object LingoHub {
         fileHelper = FileHelper(context.filesDir)
 
         this.api = Api.Companion.build()
-        this.updater = Updater(LingoHubScope())
 
         ViewPump.init(InflationInterceptor)
 
         readStoredRelease()
+
+        // Last, and with the whole configuration: until then, update() on another thread gets the updater of the
+        // configuration before, whose cycles stop
+        this.updater = Updater(LingoHubScope())
     }
 
     /**
@@ -138,7 +146,7 @@ object LingoHub {
             bundleTransitionLock.withLock {
                 try {
                     purgeBundleOnAppUpdate()
-                    bundleHelper.refresh()
+                    bundleHelper.refresh(replacesLoaded = false)
                 } finally {
                     if (firstRead) storedReleaseGate.open()
                 }
@@ -249,11 +257,14 @@ object LingoHub {
         true
     }
 
-    /** Serves a release an update cycle just activated (see Updater) and tells the listeners. */
-    internal suspend fun onBundleUpdated(bundleInfo: BundleInfo) {
+    /**
+     * Serves a release an update cycle just activated (see Updater) and tells the listeners. What its lookups
+     * need is built on [dispatcher]: that takes too long for the main thread.
+     */
+    internal suspend fun onBundleUpdated(bundleInfo: BundleInfo, dispatcher: CoroutineDispatcher) {
         // Await the disk read before notifying listeners, so lookups they
         // trigger already resolve against the new release.
-        if (!bundleHelper.refresh()) {
+        if (!withContext(dispatcher) { bundleHelper.refresh(replacesLoaded = true) }) {
             throw LingoHubSDKError("The new LingoHub bundle can't be read, the app keeps the previous one.")
         }
         LingoHubLogger.logger.onInfo("downloaded new bundle with id: ${bundleInfo.id}")

@@ -12,6 +12,7 @@ import com.lingohub.android.cdn.utils.awaitBundleTransitions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -48,6 +49,7 @@ class StoredReleaseStartTest : BaseContextTest() {
     private val storedPreferences = spy(InMemorySharedPreferences())
     private val readStarted = CountDownLatch(1)
     private val finishReading = CountDownLatch(1)
+    private val updates = BackgroundScope()
 
     @BeforeEach
     override fun setup() {
@@ -64,6 +66,8 @@ class StoredReleaseStartTest : BaseContextTest() {
     override fun tearDown() {
         finishReading.countDown()
         awaitBundleTransitions()
+        // They report their outcome on the main dispatcher, which the next test replaces
+        runBlocking { updates.launched.joinAll() }
         super.tearDown()
     }
 
@@ -135,6 +139,22 @@ class StoredReleaseStartTest : BaseContextTest() {
     }
 
     @Test
+    fun `an update asked for while the app configures the SDK again never checks`() {
+        val checks = LinkedBlockingQueue<Check>()
+        recordChecks(checks)
+        // Another thread of the app calls update() before configure() is done
+        whenever(packageManger.getPackageInfo("", 0)).thenAnswer {
+            LingoHub.update()
+            packageInfo
+        }
+
+        configure("another-api-key")
+        runBlocking { updates.launched.single().join() }
+
+        assertEquals(emptyList<Check>(), checks.toList())
+    }
+
+    @Test
     fun `configure() removes what an interrupted update left behind`() {
         val staged = File(filesDir, "lingohub-staging").apply { mkdirs() }
         File(staged, "strings.json").writeText("[]")
@@ -152,6 +172,13 @@ class StoredReleaseStartTest : BaseContextTest() {
 
     /** Asks for an update that records its check instead of sending it, and returns its cycle. */
     private fun updateInBackground(checks: MutableCollection<Check>): Job {
+        recordChecks(checks)
+        LingoHub.update()
+        return updates.launched.single()
+    }
+
+    /** From now on, until the SDK is configured again. */
+    private fun recordChecks(checks: MutableCollection<Check>) {
         val api: Api = mock()
         api.stub {
             onBlocking { getBundleInfo(any(), any()) } doSuspendableAnswer {
@@ -159,11 +186,8 @@ class StoredReleaseStartTest : BaseContextTest() {
                 Response.error(404, "".toResponseBody())
             }
         }
-        val scope = BackgroundScope()
         LingoHub.api = api
-        LingoHub.updater = Updater(scope)
-        LingoHub.update()
-        return scope.launched.single()
+        LingoHub.updater = Updater(updates)
     }
 
     private fun configure(apiKey: String = "test-api-key") = LingoHub.configure(baseContext, apiKey, Environment.TEST)

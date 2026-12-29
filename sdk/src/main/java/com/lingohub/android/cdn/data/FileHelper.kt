@@ -224,8 +224,7 @@ internal class FileHelper(
     }
 
     override suspend fun readBundle(): List<Bundle>? = withContext(dispatcher) {
-        recoverInterruptedInstall()
-        read(bundleDir)
+        if (recoverInterruptedInstall()) read(bundleDir) else null
     }
 
     override suspend fun readPreviousBundle(): List<Bundle>? = withContext(dispatcher) {
@@ -262,7 +261,9 @@ internal class FileHelper(
      */
     @OptIn(ExperimentalSerializationApi::class)
     private fun forEachBundle(dir: File, action: (Bundle) -> Unit) {
-        val bundleFiles = dir.listFiles()?.filter { it.isFile }.orEmpty()
+        // Null also when the disk can't be read, which must not pass for a release without files
+        val files = dir.listFiles() ?: if (dir.exists()) throw IOException("Failed to list ${dir.absolutePath}") else emptyArray()
+        val bundleFiles = files.filter { it.isFile }
         LingoHubLogger.logger.onDebug("found files: ${bundleFiles.map { it.name }}")
 
         bundleFiles.forEach { file ->
@@ -301,12 +302,11 @@ internal class FileHelper(
     /**
      * If the process died between the two renames of [activateStagedBundle],
      * the live directory is gone but the previous bundle still sits in the
-     * backup directory - restore it instead of serving nothing.
+     * backup directory - restore it instead of serving nothing. Returns false if that fails.
      */
-    private fun recoverInterruptedInstall() {
-        if (!bundleDir.exists() && backupDir.exists()) {
-            LingoHubLogger.logger.onDebug("restoring bundle from interrupted install")
-            backupDir.renameTo(bundleDir)
-        }
+    private fun recoverInterruptedInstall(): Boolean {
+        if (bundleDir.exists() || !backupDir.exists()) return true
+        LingoHubLogger.logger.onDebug("restoring bundle from interrupted install")
+        return backupDir.renameTo(bundleDir)
     }
 }
