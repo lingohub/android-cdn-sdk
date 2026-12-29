@@ -2,6 +2,7 @@ package com.lingohub.android.cdn.core
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.icu.text.PluralRules
 import androidx.activity.ComponentActivity
 import androidx.annotation.Keep
 import androidx.appcompat.app.AppCompatDelegate
@@ -13,6 +14,7 @@ import com.lingohub.android.cdn.utils.BundleHelper
 import com.lingohub.android.cdn.utils.LingoHubLogLevel
 import com.lingohub.android.cdn.utils.LingoHubLogger
 import com.lingohub.android.cdn.utils.SnapKitHelper
+import com.lingohub.android.cdn.utils.pluralKeyword
 import com.lingohub.android.cdn.data.Api
 import com.lingohub.android.cdn.data.FileHelper
 import com.lingohub.android.cdn.data.IFileHelper
@@ -323,5 +325,97 @@ object LingoHub {
     fun removeUpdateListener(listener: LingoHubUpdateListener) {
         updateManager.removeLoadingStateListener(listener)
     }
+
+    /**
+     * Returns the text the downloaded release has for [key], in the current language (see [setLocale]).
+     * Use it for keys your app only knows at runtime, or that were added in LingoHub after the app was
+     * built: these have no `R.string` id. For all other strings keep using `getString(R.string...)`, which
+     * falls back to the strings packaged in the app.
+     *
+     * Returns null, never a packaged string, when the release has no text for the key in this language,
+     * and while no release is loaded: before [configure], until the first download, and after an app
+     * update until the next download. Always provide a fallback.
+     *
+     * The text is returned as it is in LingoHub: placeholders are not filled in, and `%%` stays `%%`.
+     *
+     * Safe to call from any thread, and before [configure].
+     */
+    @Keep
+    @JvmStatic
+    fun getString(key: String): String? =
+        getRepository(getCurrentLocale()).getText(key)?.toString()
+            ?.also { stringRequested(key, it) }
+
+    /**
+     * Like [getString] without arguments, with the placeholders filled in as `String.format` does it for
+     * the current language.
+     *
+     * Also returns null when the text does not fit [formatArgs], for example a `%d` for an argument that
+     * is not a number: a mistake in a published translation must not crash the app. The SDK logs it.
+     */
+    @Keep
+    @JvmStatic
+    fun getString(key: String, vararg formatArgs: Any?): String? {
+        val locale = getCurrentLocale()
+        return getRepository(locale).getText(key)?.toString()
+            ?.let { formatOrNull(key, it, locale, formatArgs) }
+            ?.also { stringRequested(key, it) }
+    }
+
+    /**
+     * Returns the plural form the downloaded release has for [key] and [quantity], in the current language.
+     * The language's plural rules pick the form, as in Android's `getQuantityString`; when the release does
+     * not have that form, the `other` form is returned.
+     *
+     * Returns null in the same cases as [getString], and like there, placeholders are not filled in.
+     */
+    @Keep
+    @JvmStatic
+    fun getQuantityString(key: String, quantity: Int): String? =
+        quantityText(key, quantity, getCurrentLocale())
+            ?.also { stringRequested(key, it) }
+
+    /**
+     * Like [getQuantityString] without arguments, with the placeholders filled in. As in Android, [quantity]
+     * only picks the plural form: pass it again in [formatArgs] to show the number.
+     *
+     * Also returns null when the text does not fit [formatArgs], see [getString].
+     */
+    @Keep
+    @JvmStatic
+    fun getQuantityString(key: String, quantity: Int, vararg formatArgs: Any?): String? {
+        val locale = getCurrentLocale()
+        return quantityText(key, quantity, locale)
+            ?.let { formatOrNull(key, it, locale, formatArgs) }
+            ?.also { stringRequested(key, it) }
+    }
+
+    /**
+     * Returns the string array the downloaded release has for [key], in the current language, or null in the
+     * same cases as [getString]. An array that isn't fully translated is not part of a release.
+     */
+    @Keep
+    @JvmStatic
+    fun getStringArray(key: String): Array<String>? =
+        getRepository(getCurrentLocale()).getTextArray(key)
+            ?.map { it.toString() }?.toTypedArray()
+
+    private fun quantityText(key: String, quantity: Int, locale: Locale): String? {
+        // One repository for both lookups: a release installed in between must not mix with this one.
+        val repository = getRepository(locale)
+        // Also keeps Android's plural rules, which unit tests of an app don't have, out of the way
+        if (repository === emptyRepository) return null
+        val text = repository.getPlural(key, pluralKeyword(quantity, locale))
+            ?: repository.getPlural(key, PluralRules.KEYWORD_OTHER)
+        return text?.toString()
+    }
+
+    private fun formatOrNull(key: String, template: String, locale: Locale, args: Array<out Any?>): String? =
+        try {
+            String.format(locale, template, *args)
+        } catch (e: IllegalFormatException) {
+            LingoHubLogger.warn(e) { "the text for key '$key' does not fit its format arguments: $e" }
+            null
+        }
 
 }

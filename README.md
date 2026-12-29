@@ -331,6 +331,26 @@ class ReminderReceiver : BroadcastReceiver() {
 * **Home-screen widgets and custom notification layouts (`RemoteViews`)**: the launcher or System UI inflates them in its own process and resolves their resource ids from your APK, where no SDK can intercept them. Pass texts resolved in your app instead, e.g. `views.setTextViewText(R.id.title, context.getString(R.string.widget_title))`.
 * **`Resources.getSystem()`**, which holds only Android's own resources and is never intercepted.
 
+### Strings by key
+
+Some texts have no `R.string` id in your app: keys your code puts together at runtime, or texts added in LingoHub after the app was built. Read these from the downloaded release by their key:
+
+```kotlin
+import com.lingohub.android.cdn.core.LingoHub
+
+val title = LingoHub.getString("promo_$id") ?: getString(R.string.promo_default)
+val greeting = LingoHub.getString("greeting_$segment", userName)     // fills in the placeholders
+val trips = LingoHub.getQuantityString("trips_$id", count, count)    // picks the plural form for count
+val sizes = LingoHub.getStringArray("sizes_$id")
+```
+
+They work like Android's functions of the same name, in the language of `LingoHub.setLocale(...)`, and from any thread. Two things differ:
+
+* **They return `null` instead of a packaged string**, so always provide a fallback. You get `null` when the release has no text for the key in the current language, and while no release is loaded: until the first download, and after an app update until the next download. The SDK also returns `null` before `LingoHub.configure()` runs.
+* **They return `null` when a text doesn't fit the arguments you pass**, for example a `%d` for a name, instead of throwing an exception. A mistake in a published translation can't crash your app this way; full logging shows it.
+
+For every string that is packaged in your app, keep using `getString(R.string...)`: it falls back to the packaged string on its own.
+
 ## Error handling
 
 Two situations are **not** errors and never reach your listener — the SDK just logs them at info level:

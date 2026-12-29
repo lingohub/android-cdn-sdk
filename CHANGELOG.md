@@ -17,6 +17,7 @@ All notable changes to this project will be documented in this file. Releases up
 
 ### Added
 - `LingoHub.setMinimumCheckInterval(interval, unit)`: the minimum time between update checks.
+- **Strings by key.** `LingoHub.getString(key)`, `getQuantityString(key, quantity)` and `getStringArray(key)` read the downloaded release by key, for keys that have no `R.string` id in the app: put together at runtime, or added in LingoHub after the app was built. They return `null` when the release has no text for the key. See "Strings by key" in the README (#25).
 - **`LingoHub.wrap(context)`: downloaded translations outside Activities.** Return its resources from `getResources()` in your `Application` and your `Service`s, and `applicationContext`, WorkManager workers, and the notifications a `Service` such as a `FirebaseMessagingService` builds show the downloaded release, too; a `BroadcastReceiver` wraps the context it receives. Until now, only Activities using the LingoHub delegate did. See "Strings outside Activities" in the README (lingohub/organization#2350).
 
 ### Fixed
