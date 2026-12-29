@@ -12,11 +12,16 @@ class TestApplication : Application() {
     lateinit var greetingBeforeConfigure: String
         private set
 
+    /** What LingoHub.getString(key) returned before LingoHub.configure() ran. */
+    var textByKeyBeforeConfigure: String? = "not looked up yet"
+        private set
+
     override fun getResources(): Resources = lingoHubContext.resources
 
     override fun onCreate() {
         super.onCreate()
         greetingBeforeConfigure = getString(R.string.lh_test_greeting)
+        textByKeyBeforeConfigure = LingoHub.getString("promo_42")
         LingoHub.configure(this, apiKey = "lh-cdn_instrumented-test", environment = Environment.TEST)
     }
 }

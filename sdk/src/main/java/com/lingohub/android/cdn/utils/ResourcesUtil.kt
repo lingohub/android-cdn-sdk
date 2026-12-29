@@ -108,7 +108,7 @@ internal class ResourcesUtil(
             return base.getQuantityText(id, quantity)
         }
 
-        val pluralKey = quantity.toPluralKeyword()
+        val pluralKey = pluralKeyword(quantity, currentLocale())
         val string = repository.getPlural(resourceKey, pluralKey)
         LingoHubLogger.debug { "$TAG, getQuantityText: key=$resourceKey, plural=$pluralKey, translation=$string" }
 
@@ -151,9 +151,6 @@ internal class ResourcesUtil(
         return array ?: base.getTextArray(id)
     }
 
-    private fun Int.toPluralKeyword(): String =
-        PluralRules.forLocale(currentLocale()).select(this.toDouble())
-
     private fun currentLocale(): Locale {
         val locale = LocaleProvider.currentLocale
         LingoHubLogger.debug { "$TAG, Current locale from LocaleProvider: $locale" }
@@ -164,6 +161,10 @@ internal class ResourcesUtil(
         private const val TAG = "ResourcesUtil"
     }
 }
+
+/** The plural form (`one`, `few`, `other`, ...) the rules of [locale] pick for [quantity]. */
+internal fun pluralKeyword(quantity: Int, locale: Locale): String =
+    PluralRules.forLocale(locale).select(quantity.toDouble())
 
 /**
  * OTA translations are raw format templates and need exactly one
