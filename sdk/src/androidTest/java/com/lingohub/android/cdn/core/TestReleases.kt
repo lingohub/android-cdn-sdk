@@ -21,11 +21,14 @@ internal fun plural(key: String, quantity: String, value: String) =
  * Installs a release through the same steps the updater runs after a
  * download, so lookups resolve it exactly like a published release.
  */
-internal fun installRelease(language: String, vararg items: Item) = runBlocking {
+internal fun installRelease(language: String, vararg items: Item) =
+    installRelease(listOf(Bundle(language, items.toList())))
+
+internal fun installRelease(bundles: List<Bundle>) = runBlocking {
     val archive = ByteArrayOutputStream().also { bytes ->
         ZipOutputStream(bytes).use { zip ->
             zip.putNextEntry(ZipEntry("strings.json"))
-            zip.write(Json.encodeToString(listOf(Bundle(language, items.toList()))).toByteArray())
+            zip.write(Json.encodeToString(bundles).toByteArray())
             zip.closeEntry()
         }
     }.toByteArray()

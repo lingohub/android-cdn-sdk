@@ -185,6 +185,19 @@ LingoHub.setLocale(Locale.GERMAN)
 
 Already-rendered screens don't re-render themselves: recreate the Activity, or drive your Compose UI from a locale state as shown in the [sample app](sample/src/main/java/com/lingohub/android/cdn/example/MainActivity.kt). `LingoHub.getCurrentLocale()` returns the active locale — use it to initialize that state so it survives Activity recreation.
 
+### Which language of a release is used
+
+For each string, the SDK picks the language the way Android does for the strings in your APK:
+
+1. The exact language and region of the locale, for example `pt-BR`.
+2. The general language, `pt`.
+3. Another region of the same language, `pt-PT`.
+
+A string that isn't translated in `pt-BR` therefore comes from `pt` before the SDK falls back to your APK. Users in Latin America get Latin American Spanish (`es-419`) before `es`.
+
+* `pt-BR`, `pt_BR` and Android's folder names `pt-rBR` and `b+pt+BR` name the same language. So do old and new codes, such as `iw` and `he` or `in` and `id`.
+* Languages written in different scripts are never mixed. `zh` stands for Simplified Chinese: publish `zh-TW` or `zh-Hant` for users of Traditional Chinese.
+
 ### Update notifications
 
 Implement `LingoHubUpdateListener` to react when a new translation bundle has been downloaded. Recreating the Activity is the simplest way to apply updates immediately — make sure your Activity state survives recreation:

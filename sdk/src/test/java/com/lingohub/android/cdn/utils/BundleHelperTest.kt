@@ -23,7 +23,8 @@ class BundleHelperTest {
     // What the bundle directory on disk holds.
     @Volatile
     private var bundlesOnDisk: List<Bundle>? = null
-    private val bundleHelper = BundleHelper(readBundle = { bundlesOnDisk })
+    private val languageMatcher = LanguageMatcher(LanguageMatcherTest::likelySubtags)
+    private val bundleHelper = BundleHelper({ bundlesOnDisk }, languageMatcher)
 
     @Test
     fun `no release is served before the first refresh`() {
@@ -37,7 +38,7 @@ class BundleHelperTest {
 
         val repository = bundleHelper.repositoryForLocale(Locale.US)
         assertEquals("Hello v1", repository?.getText(GREETING))
-        assertSame(repository, bundleHelper.repositoryForLocale(Locale.ENGLISH))
+        assertSame(repository, bundleHelper.repositoryForLocale(Locale.US))
     }
 
     @Test
@@ -56,7 +57,7 @@ class BundleHelperTest {
     fun `a release that doesn't fit next to the previous one is read again without it`() = runBlocking {
         val previousReleaseServed = mutableListOf<Boolean>()
         lateinit var helper: BundleHelper
-        helper = BundleHelper(readBundle = {
+        helper = BundleHelper(languageMatcher = languageMatcher, readBundle = {
             val served = helper.repositoryForLocale(Locale.ENGLISH) != null
             previousReleaseServed += served
             if (served) throw OutOfMemoryError() else bundlesOnDisk
@@ -75,7 +76,7 @@ class BundleHelperTest {
     fun `a release that is too large for the memory leaves the packaged strings`() = runBlocking {
         var tooLarge = false
         var reads = 0
-        val helper = BundleHelper(readBundle = { reads++; if (tooLarge) throw OutOfMemoryError() else bundlesOnDisk })
+        val helper = BundleHelper(languageMatcher = languageMatcher, readBundle = { reads++; if (tooLarge) throw OutOfMemoryError() else bundlesOnDisk })
         bundlesOnDisk = release("en", "v1")
         helper.refresh()
 
@@ -92,7 +93,7 @@ class BundleHelperTest {
     @Test
     fun `a language whose texts don't fit into the memory shows the packaged strings`() = runBlocking {
         var attempts = 0
-        val helper = BundleHelper(readBundle = { bundlesOnDisk }, createRepository = {
+        val helper = BundleHelper(languageMatcher = languageMatcher, readBundle = { bundlesOnDisk }, createRepository = {
             attempts++
             throw OutOfMemoryError()
         })
@@ -112,11 +113,41 @@ class BundleHelperTest {
     }
 
     @Test
+    fun `a key without a text in the region comes from the general language`() = runBlocking {
+        bundlesOnDisk = listOf(
+            Bundle("pt", listOf(text(GREETING, "Olá"), text("bye", "Adeus"), plural("trips_one"), plural("trips_other"), array("days", "seg", "ter"))),
+            Bundle("pt-rBR", listOf(text(GREETING, "Oi"), text("bye", ""), array("sizes", "P", "G")))
+        )
+        bundleHelper.refresh()
+
+        val repository = bundleHelper.repositoryForLocale(Locale.forLanguageTag("pt-BR"))
+        assertEquals("Oi", repository?.getText(GREETING))
+        assertEquals("Adeus", repository?.getText("bye"))
+        assertEquals("trips_other", repository?.getPlural("trips", "other"))
+        assertEquals(listOf("seg", "ter"), repository?.getTextArray("days")?.toList())
+        assertEquals(listOf("P", "G"), repository?.getTextArray("sizes")?.toList())
+        assertNull(repository?.getText("unknown"))
+
+        assertEquals("Olá", bundleHelper.repositoryForLocale(Locale.forLanguageTag("pt-PT"))?.getText(GREETING))
+    }
+
+    @Test
+    fun `locales that differ only in user preferences share a repository`() = runBlocking {
+        bundlesOnDisk = release("en", "v1")
+        bundleHelper.refresh()
+
+        assertSame(
+            bundleHelper.repositoryForLocale(Locale.forLanguageTag("en-US")),
+            bundleHelper.repositoryForLocale(Locale.forLanguageTag("en-US-u-fw-mon"))
+        )
+    }
+
+    @Test
     @Timeout(10, unit = TimeUnit.SECONDS)
     fun `a repository still being built from the previous release is not served after a refresh`() = runBlocking {
         val building = CountDownLatch(1)
         val finishBuilding = CountDownLatch(1)
-        val helper = BundleHelper(readBundle = { bundlesOnDisk }) { bundle ->
+        val helper = BundleHelper({ bundlesOnDisk }, languageMatcher) { bundle ->
             if (bundle.items.single().value == "Hello v1") {
                 building.countDown()
                 finishBuilding.await(5, TimeUnit.SECONDS)
@@ -174,6 +205,10 @@ class BundleHelperTest {
         assertEquals(emptyList<Throwable>(), failures)
         assertTrue(reads.get() > readsBeforeRefreshes, "the readers looked up nothing while releases changed")
     }
+
+    private fun text(key: String, value: String) = Item(key = key, type = "TEXT", value = value)
+    private fun plural(key: String) = Item(key = key, type = "PLURAL", value = key)
+    private fun array(key: String, vararg values: String) = Item(key = key, type = "ARRAY", valueArray = values.toList())
 
     private fun release(language: String, version: String) =
         listOf(Bundle(language, listOf(Item(key = GREETING, type = "TEXT", value = "Hello $version"))))

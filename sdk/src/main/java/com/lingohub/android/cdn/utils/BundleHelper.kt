@@ -9,6 +9,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 internal class BundleHelper(
     private val readBundle: suspend () -> List<Bundle>? = { LingoHub.fileHelper.readBundle() },
+    private val languageMatcher: LanguageMatcher = LanguageMatcher(),
     private val createRepository: (Bundle) -> IRepository = ::Repository
 ) {
     // The bundles and the repositories built from them are replaced as one
@@ -46,21 +47,38 @@ internal class BundleHelper(
         return null
     }
 
-    private suspend fun loadRelease() = readBundle()?.let { Release(it, createRepository) }
+    private suspend fun loadRelease() = readBundle()?.let { Release(it, languageMatcher, createRepository) }
 
     /** Null until a release is loaded or when it has no bundle for the language. */
-    fun repositoryForLocale(locale: Locale): IRepository? = release?.repositoryFor(locale.language)
+    fun repositoryForLocale(locale: Locale): IRepository? = release?.repositoryFor(locale)
 
     private class Release(
         private val bundles: List<Bundle>,
+        private val languageMatcher: LanguageMatcher,
         private val createRepository: (Bundle) -> IRepository
     ) {
-        private val repositories = ConcurrentHashMap<String, IRepository>()
+        // By language, script and region: a locale can also carry the user's calendar or number preferences.
+        private val matches = ConcurrentHashMap<LanguageTag, Match>()
 
-        fun repositoryFor(language: String): IRepository? =
-            repositories[language] ?: bundles.find { it.iso == language }?.let { bundle ->
-                repositories.getOrPut(language) { createRepositoryOrEmpty(bundle) }
-            }
+        fun repositoryFor(locale: Locale): IRepository? {
+            val tag = LanguageTag.of(locale)
+            return (matches[tag] ?: matches.getOrPut(tag) { match(locale) }).repository
+        }
+
+        /**
+         * One repository over all bundles that serve the locale, best match first: a key takes the first
+         * bundle that has a text for it, so what `pt-BR` doesn't translate comes from `pt`.
+         */
+        private fun match(locale: Locale): Match {
+            val serving = languageMatcher.match(bundles, locale)
+            return Match(
+                when (serving.size) {
+                    0 -> null
+                    1 -> createRepositoryOrEmpty(serving.single())
+                    else -> createRepositoryOrEmpty(Bundle(serving.first().iso, serving.flatMap { it.items }))
+                }
+            )
+        }
 
         /** The app shows its packaged strings in a language whose texts don't fit into the memory either. */
         private fun createRepositoryOrEmpty(bundle: Bundle): IRepository = try {
@@ -70,4 +88,7 @@ internal class BundleHelper(
             object : IRepository {}
         }
     }
+
+    /** What a locale is served with, remembered also when that is nothing. */
+    private class Match(val repository: IRepository?)
 }
