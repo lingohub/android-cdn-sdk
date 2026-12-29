@@ -10,17 +10,23 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
+import org.mockito.kotlin.whenever
 import java.io.File
 import java.util.Locale
 
 /** Plurals need Android's ICU rules and are covered by the instrumented StringsByKeyTest. */
 class StringsByKeyTest : BaseContextTest() {
 
+    @TempDir
+    lateinit var filesDir: File
+
     @BeforeEach
     override fun setup() {
         super.setup()
+        whenever(baseContext.filesDir).thenReturn(filesDir)
         LingoHub.setLocale(Locale.ENGLISH)
     }
 
@@ -114,7 +120,7 @@ class StringsByKeyTest : BaseContextTest() {
 
     private fun text(key: String, value: String) = Item(key, type = "TEXT", value = value)
 
-    private fun bundleDir() = File(baseContext.filesDir, "lingohub")
+    private fun bundleDir() = File(filesDir, "lingohub")
 
     /** Stores a release where an earlier download left it, and starts the SDK. */
     private fun install(vararg bundles: Bundle) {

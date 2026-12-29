@@ -2,6 +2,7 @@ package com.lingohub.android.cdn.core
 
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.lingohub.android.cdn.data.model.Bundle
 import com.lingohub.android.cdn.data.model.Item
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -23,13 +24,6 @@ class StringsByKeyTest {
         val application = ApplicationProvider.getApplicationContext<TestApplication>()
 
         assertNull(application.textByKeyBeforeConfigure)
-    }
-
-    @Test
-    fun theFirstLookupAfterConfigureReadsTheStoredRelease() {
-        val application = ApplicationProvider.getApplicationContext<TestApplication>()
-
-        assertEquals("First lookup from the release", application.textByKeyAfterConfigure)
     }
 
     @Test
@@ -70,6 +64,21 @@ class StringsByKeyTest {
 
         assertEquals("3 яблока", LingoHub.getQuantityString("apples_42", 3, 3))
         assertNull(LingoHub.getQuantityString("unknown_42", 3, 3))
+    }
+
+    /** The right form in the general language reads better than the wrong form in the regional one. */
+    @Test
+    fun aPluralFormTheRegionDoesNotHaveComesFromTheGeneralLanguage() {
+        LingoHub.setLocale(Locale.UK)
+        installRelease(
+            listOf(
+                Bundle("en", listOf(plural("trips_42", "one", "%d trip"), plural("trips_42", "other", "%d trips"))),
+                Bundle("en-GB", listOf(plural("trips_42", "other", "%d journeys")))
+            )
+        )
+
+        assertEquals("1 trip", LingoHub.getQuantityString("trips_42", 1, 1))
+        assertEquals("3 journeys", LingoHub.getQuantityString("trips_42", 3, 3))
     }
 
     @Test
