@@ -269,13 +269,17 @@ object LingoHub {
     }
 
     /**
-     * Serves a release an update cycle just activated (see Updater) and tells the listeners. What its lookups
-     * need is built on [dispatcher]: that takes too long for the main thread.
+     * Serves a release an update cycle just activated in [files] (see Updater) and tells the listeners. What its
+     * lookups need is built on [dispatcher]: that takes too long for the main thread.
      */
-    internal suspend fun onBundleUpdated(bundleInfo: BundleInfo, dispatcher: CoroutineDispatcher) {
+    internal suspend fun onBundleUpdated(
+        bundleInfo: BundleInfo,
+        dispatcher: CoroutineDispatcher,
+        files: IFileHelper = fileHelper
+    ) {
         // Await the disk read before notifying listeners, so lookups they
         // trigger already resolve against the new release.
-        if (!withContext(dispatcher) { bundleHelper.refresh() }) {
+        if (!withContext(dispatcher) { bundleHelper.refresh(files) }) {
             throw LingoHubSDKError("The new LingoHub bundle can't be read, the app keeps the previous one.")
         }
         LingoHubLogger.logger.onInfo("downloaded new bundle with id: ${bundleInfo.id}")
