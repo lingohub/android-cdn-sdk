@@ -34,6 +34,7 @@ If nothing has been published yet for your app version and environment, the SDK 
 * Android API level 24+
 * AndroidX
 * Your app must compile against `compileSdk` 36 or later
+* Kotlin 2.3 or later, if your app is written in Kotlin
 
 ## Installation
 
