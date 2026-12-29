@@ -92,7 +92,7 @@ internal class ResourcesUtil(
             "$TAG, getString: key=$resourceKey, translation=$template, args=${formatArgs.joinToString()}"
         }
 
-        val result = formatTranslation(currentLocale(), template, formatArgs) {
+        val result = formatTranslation(currentLocale(), resourceKey, template, formatArgs) {
             base.getString(id, *formatArgs)
         }
         LingoHub.stringRequested(resourceKey, result)
@@ -125,8 +125,15 @@ internal class ResourcesUtil(
 
     @Throws(NotFoundException::class)
     override fun getQuantityString(id: Int, quantity: Int, vararg formatArgs: Any): String {
-        val baseString = getQuantityString(id, quantity)
-        val result = String.format(currentLocale(), baseString, *formatArgs)
+        val text = getQuantityString(id, quantity)
+        val result = try {
+            String.format(currentLocale(), text, *formatArgs)
+        } catch (e: IllegalFormatException) {
+            val packagedText = base.getQuantityString(id, quantity)
+            if (text == packagedText) throw e
+            warnAboutBrokenText(getResourceKey(id), e)
+            String.format(currentLocale(), packagedText, *formatArgs)
+        }
         LingoHubLogger.debug { "$TAG, getQuantityString: formatted=$result, args=${formatArgs.joinToString()}" }
         return result
     }
@@ -171,17 +178,27 @@ internal class ResourcesUtil(
  * already formatted, so it must be returned untouched: formatting it a second
  * time corrupts the output and crashes on literal '%' characters (e.g. a
  * resource using the documented "%%" escape, or an argument like "50% off").
+ *
+ * A translation that doesn't fit [args] is replaced by the fallback, too: a mistake in a translation reaches
+ * apps that are already installed and must not crash them. A mistake in the packaged string still throws, as
+ * it does without the SDK.
  */
 internal inline fun formatTranslation(
     locale: Locale,
+    key: String,
     template: String?,
     args: Array<out Any>,
     alreadyFormattedFallback: () -> String
 ): String {
-    return if (template != null) {
-        String.format(locale, template, *args)
-    } else {
-        alreadyFormattedFallback()
+    if (template != null) {
+        try {
+            return String.format(locale, template, *args)
+        } catch (e: IllegalFormatException) {
+            warnAboutBrokenText(key, e)
+        }
     }
+    return alreadyFormattedFallback()
 }
 
+internal fun warnAboutBrokenText(key: String, cause: IllegalFormatException) =
+    LingoHubLogger.warn(cause) { "The text for '$key' can't be filled in, using the packaged one: $cause" }
