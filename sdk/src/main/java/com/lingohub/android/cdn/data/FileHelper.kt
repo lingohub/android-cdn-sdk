@@ -3,7 +3,7 @@ package com.lingohub.android.cdn.data
 import com.lingohub.android.cdn.data.model.Bundle
 import com.lingohub.android.cdn.data.model.Item
 import com.lingohub.android.cdn.utils.LingoHubLogger
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.DecodeSequenceMode
@@ -47,7 +47,8 @@ internal interface IFileHelper {
 internal class FileHelper(
     baseDir: File,
     private val maxEntries: Int = MAX_ENTRIES,
-    private val maxTotalUncompressedBytes: Long = MAX_TOTAL_UNCOMPRESSED_BYTES
+    private val maxTotalUncompressedBytes: Long = MAX_TOTAL_UNCOMPRESSED_BYTES,
+    private val dispatcher: CoroutineDispatcher = diskDispatcher
 ) : IFileHelper {
     private val bundleDir = File(baseDir, BUNDLE_DIR_NAME)
     private val stagingDir = File(baseDir, "$BUNDLE_DIR_NAME-staging")
@@ -63,7 +64,7 @@ internal class FileHelper(
         private val json = Json { ignoreUnknownKeys = true }
     }
 
-    override suspend fun stageBundle(inputStream: InputStream): Unit = withContext(Dispatchers.IO) {
+    override suspend fun stageBundle(inputStream: InputStream): Unit = withContext(dispatcher) {
         stagingDir.deleteRecursively()
         if (!stagingDir.mkdirs()) {
             throw IOException("Failed to create staging directory: ${stagingDir.absolutePath}")
@@ -93,7 +94,7 @@ internal class FileHelper(
         }
     }
 
-    override suspend fun discardStagedBundle(): Unit = withContext(Dispatchers.IO) {
+    override suspend fun discardStagedBundle(): Unit = withContext(dispatcher) {
         stagingDir.deleteRecursively()
     }
 
@@ -197,7 +198,7 @@ internal class FileHelper(
         }
     }
 
-    override suspend fun readBundle(): List<Bundle>? = withContext(Dispatchers.IO) {
+    override suspend fun readBundle(): List<Bundle>? = withContext(dispatcher) {
         recoverInterruptedInstall()
         try {
             val grouped = parseBundleDir(bundleDir)
@@ -240,7 +241,7 @@ internal class FileHelper(
         }
     }
 
-    override suspend fun deleteBundle(): Unit = withContext(Dispatchers.IO) {
+    override suspend fun deleteBundle(): Unit = withContext(dispatcher) {
         LingoHubLogger.logger.onDebug("deleting bundle directories")
         // The recovery directories must go too: otherwise readBundle() could
         // resurrect a purged bundle from lingohub-old after an app update.

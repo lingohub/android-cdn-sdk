@@ -72,6 +72,8 @@ internal class Updater(
     }
 
     private suspend fun runUpdate() {
+        // Reports the installed release to the CDN, so a release of an older app version must be gone by then
+        LingoHub.storedReleaseRead.join()
         val context = CycleContext.current()
         val schedule = LingoHub.preferences.getUpdateSchedule(context.scope)
         when (val decision = schedule.decide(clock(), LingoHub.minimumCheckIntervalMs)) {

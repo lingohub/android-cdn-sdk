@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="lh_test_greeting">Hello from the APK</string>
+    <string name="lh_test_first_lookup">First lookup from the APK</string>
     <string name="lh_test_welcome">Welcome, %1$s (APK)</string>
     <string name="lh_test_attribution">LingoHub test</string>
     <plurals name="lh_test_messages">
