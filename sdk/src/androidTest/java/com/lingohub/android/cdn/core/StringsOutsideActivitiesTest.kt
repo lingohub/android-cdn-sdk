@@ -86,7 +86,7 @@ class StringsOutsideActivitiesTest {
     fun manifestReceiverIsDeliveredAndServesTheRelease() {
         TranslatedReceiver.received.clear()
 
-        context.sendBroadcast(Intent(context, TranslatedReceiver::class.java))
+        context.sendBroadcast(foregroundIntent(TranslatedReceiver::class.java))
 
         val strings = TranslatedReceiver.received.poll(10, TimeUnit.SECONDS)
         assertNotNull("the manifest receiver was not delivered", strings)
@@ -97,12 +97,16 @@ class StringsOutsideActivitiesTest {
         assertEquals(RELEASE_GREETING, strings.wrapped)
     }
 
+    /** Not delivered after the broadcasts of the device's start, which can take longer than a test waits. */
+    private fun foregroundIntent(receiver: Class<out TranslatedReceiver>) =
+        Intent(context, receiver).addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+
     @Test
     @SdkSuppress(minSdkVersion = Build.VERSION_CODES.S)
     fun receiverWithAttributionTagsServesTheReleaseThroughWrap() {
         TranslatedReceiver.received.clear()
 
-        context.sendBroadcast(Intent(context, AttributedReceiver::class.java))
+        context.sendBroadcast(foregroundIntent(AttributedReceiver::class.java))
 
         val strings = TranslatedReceiver.received.poll(10, TimeUnit.SECONDS)
         assertNotNull("the attributed receiver was not delivered", strings)

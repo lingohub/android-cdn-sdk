@@ -1,5 +1,6 @@
 package com.lingohub.android.cdn.core
 
+import android.content.Context
 import com.lingohub.android.cdn.data.Api
 import com.lingohub.android.cdn.data.ICoroutineScope
 import com.lingohub.android.cdn.data.PackageRequest
@@ -18,6 +19,7 @@ import kotlinx.coroutines.runBlocking
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.BeforeEach
@@ -34,9 +36,11 @@ import org.mockito.kotlin.whenever
 import retrofit2.Response
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.coroutines.CoroutineContext
 
 /** What `configure()` does with the release stored on the device. The device test covers the first lookup of a process. */
@@ -155,6 +159,93 @@ class StoredReleaseStartTest : BaseContextTest() {
     }
 
     @Test
+    fun `two threads that configure the SDK take turns`() {
+        val firstIsRunning = CountDownLatch(1)
+        val finishFirst = CountDownLatch(1)
+        val keysSeen = LinkedBlockingQueue<String>()
+        whenever(packageManger.getPackageInfo("", 0)).thenAnswer {
+            keysSeen += LingoHub.apiKey.orEmpty()
+            firstIsRunning.countDown()
+            finishFirst.await()
+            packageInfo
+        }
+
+        val first = thread { configure("first-api-key") }
+        firstIsRunning.await()
+        val second = thread { configure("second-api-key") }
+        try {
+            while (!second.waitsToConfigure() && keysSeen.size == 1) Thread.sleep(1)
+            assertEquals(listOf("first-api-key"), keysSeen.toList(), "The second call must wait for the first one")
+        } finally {
+            finishFirst.countDown()
+            listOf(first, second).forEach { it.join() }
+        }
+        awaitBundleTransitions()
+
+        assertEquals(listOf("first-api-key", "second-api-key"), keysSeen.toList())
+    }
+
+    /** Whether it is held back by the lock of configure(), not by one of the mocks. */
+    private fun Thread.waitsToConfigure() =
+        state == Thread.State.BLOCKED && stackTrace.firstOrNull()?.className == LingoHub::class.java.name
+
+    @Test
+    fun `an update cycle that is superseded doesn't wait for configure()`() {
+        val generation = LingoHub.configurationGeneration
+        var stillConfigured: Boolean? = null
+        whenever(packageManger.getPackageInfo("", 0)).thenAnswer {
+            // The cycle ends on the main thread while another thread of the app configures the SDK
+            val cycle = CompletableFuture.supplyAsync { LingoHub.runIfConfigured(generation) { } }
+            stillConfigured = runCatching { cycle.get(5, TimeUnit.SECONDS) }.getOrNull()
+            packageInfo
+        }
+
+        configure()
+
+        assertEquals(false, stillConfigured)
+    }
+
+    @Test
+    fun `an outdated release is only removed from the storage it is in`(@TempDir otherFilesDir: File) {
+        // Such as the storage that is available before the user unlocks the device, and the one after
+        val otherPreferences = InMemorySharedPreferences()
+        val otherContext: Context = mock()
+        whenever(otherContext.packageManager).thenReturn(packageManger)
+        whenever(otherContext.packageName).thenReturn("")
+        whenever(otherContext.filesDir).thenReturn(otherFilesDir)
+        whenever(otherContext.getSharedPreferences(any(), any())).thenReturn(otherPreferences)
+        storeRelease("of the other storage", otherFilesDir)
+        Preferences(otherContext).saveBundleMetadata(BundleMetadata("installed-release", "1.0"))
+        LingoHub.preferences.saveBundleMetadata(BundleMetadata("release-of-the-old-app", "0.9"))
+        holdTheNextRead()
+
+        configure()
+        readStarted.await()
+        LingoHub.configure(otherContext, "test-api-key", Environment.TEST)
+        finishReading.countDown()
+        awaitBundleTransitions()
+
+        assertEquals("Hello of the other storage", greeting())
+        assertEquals("installed-release", LingoHub.preferences.getBundleMetadata()?.bundleIdentifier)
+        assertEquals(emptyList<String>(), filesDir.list()?.toList())
+    }
+
+    @Test
+    fun `update() reports a missing configuration until the first configure() is done`() {
+        // As in a process that has just started
+        LingoHub::class.java.getDeclaredField("updater").apply { isAccessible = true }.set(LingoHub, null)
+        var error: Throwable? = null
+        whenever(packageManger.getPackageInfo("", 0)).thenAnswer {
+            error = runCatching { LingoHub.update() }.exceptionOrNull()
+            packageInfo
+        }
+
+        configure()
+
+        assertInstanceOf(LingoHubSDKError::class.java, error)
+    }
+
+    @Test
     fun `configure() removes what an interrupted update left behind`() {
         val staged = File(filesDir, "lingohub-staging").apply { mkdirs() }
         File(staged, "strings.json").writeText("[]")
@@ -203,9 +294,9 @@ class StoredReleaseStartTest : BaseContextTest() {
         }.whenever(storedPreferences).getString(Preferences.BUNDLE_ID, null)
     }
 
-    private fun storeRelease(version: String) {
-        File(filesDir, "lingohub").mkdirs()
-        File(filesDir, "lingohub/strings.json").writeText(
+    private fun storeRelease(version: String, storage: File = filesDir) {
+        File(storage, "lingohub").mkdirs()
+        File(storage, "lingohub/strings.json").writeText(
             """[{"iso":"en","items":[{"key":"greeting","type":"TEXT","value":"Hello $version"}]}]"""
         )
     }
