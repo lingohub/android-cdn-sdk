@@ -25,6 +25,10 @@ class TestApplication : Application() {
     lateinit var firstLookupAfterConfigure: String
         private set
 
+    /** What LingoHub.getString(key) returned right after LingoHub.configure(). */
+    var textByKeyAfterConfigure: String? = null
+        private set
+
     override fun getResources(): Resources = lingoHubContext.resources
 
     override fun onCreate() {
@@ -33,6 +37,7 @@ class TestApplication : Application() {
         greetingBeforeConfigure = getString(R.string.lh_test_greeting)
         textByKeyBeforeConfigure = LingoHub.getString("promo_42")
         LingoHub.configure(this, apiKey = "lh-cdn_instrumented-test", environment = Environment.TEST)
+        textByKeyAfterConfigure = LingoHub.getString("lh_test_first_lookup")
         firstLookupAfterConfigure = getString(R.string.lh_test_first_lookup)
     }
 

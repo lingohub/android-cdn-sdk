@@ -26,6 +26,13 @@ class StringsByKeyTest {
     }
 
     @Test
+    fun theFirstLookupAfterConfigureReadsTheStoredRelease() {
+        val application = ApplicationProvider.getApplicationContext<TestApplication>()
+
+        assertEquals("First lookup from the release", application.textByKeyAfterConfigure)
+    }
+
+    @Test
     fun servesTextsAndArraysWithoutAResource() {
         LingoHub.setLocale(Locale.ENGLISH)
         installRelease(

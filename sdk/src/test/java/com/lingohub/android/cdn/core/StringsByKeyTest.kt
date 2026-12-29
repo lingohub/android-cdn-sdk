@@ -58,6 +58,18 @@ class StringsByKeyTest : BaseContextTest() {
     }
 
     @Test
+    fun `a region gets what it doesn't translate from the general language`() {
+        install(
+            Bundle("pt", listOf(text("promo_42", "Promoção"), text("only_pt", "Geral"))),
+            Bundle("pt-BR", listOf(text("promo_42", "Oferta")))
+        )
+        LingoHub.setLocale(Locale.forLanguageTag("pt-BR"))
+
+        assertEquals("Oferta", LingoHub.getString("promo_42"))
+        assertEquals("Geral", LingoHub.getString("only_pt"))
+    }
+
+    @Test
     fun `returns null while no release is loaded`() {
         bundleDir().deleteRecursively()
         configureLingoHub(baseContext)
