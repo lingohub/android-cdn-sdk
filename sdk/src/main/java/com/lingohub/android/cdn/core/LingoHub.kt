@@ -76,10 +76,15 @@ object LingoHub {
     // cannot interleave and an older snapshot can never be published last.
     internal val bundleTransitionLock = Mutex()
 
-    // Counts configure() calls. An update cycle belongs to the configuration it started with: once the
-    // app configures the SDK again, the cycle stops without changes (see Updater and runIfConfigured).
+    // One configure() call at a time: an updater must never get a part of its configuration from another call.
     private val configurationLock = Any()
 
+    // Guards configurationGeneration. Only held for a moment: update cycles take it on the main thread, which
+    // must not wait for a configure() call on another thread.
+    private val generationLock = Any()
+
+    // Counts configure() calls. An update cycle belongs to the configuration it started with: once the
+    // app configures the SDK again, the cycle stops without changes (see Updater and runIfConfigured).
     @Volatile
     internal var configurationGeneration = 0L
         private set
@@ -108,10 +113,10 @@ object LingoHub {
         apiKey: String,
         environment: Environment? = Environment.PRODUCTION,
         logLevel: LingoHubLogLevel = LingoHubLogLevel.NONE
-    ) {
+    ) = synchronized(configurationLock) {
         // Supersedes running update cycles before anything changes; one that is activating its
         // release right now finishes that first (see runIfConfigured)
-        synchronized(configurationLock) { configurationGeneration++ }
+        synchronized(generationLock) { configurationGeneration++ }
         LingoHubLogger.init(logLevel)
         SnapKitHelper.enableIfTest()
         this.environment = environment ?: Environment.PRODUCTION
@@ -142,13 +147,18 @@ object LingoHub {
      * screen is up, and waits in its first lookup for the release to be read.
      */
     private fun readStoredRelease() {
-        val firstRead = synchronized(configurationLock) { !storedReleaseRequested.also { storedReleaseRequested = true } }
+        val firstRead = !storedReleaseRequested
+        storedReleaseRequested = true
         if (firstRead) storedReleaseGate.close()
+        // The next configure() can replace them, with those of another storage, before this is done
+        val preferences = preferences
+        val fileHelper = fileHelper
+        val appVersion = appVersionName
         storedReleaseRead = CoroutineScope(diskDispatcher).launch {
             bundleTransitionLock.withLock {
                 try {
-                    purgeBundleOnAppUpdate()
-                    bundleHelper.refresh(replacesLoaded = false)
+                    purgeBundleOnAppUpdate(preferences, fileHelper, appVersion)
+                    bundleHelper.refresh(fileHelper)
                 } finally {
                     if (firstRead) storedReleaseGate.open()
                 }
@@ -243,7 +253,8 @@ object LingoHub {
     }
 
     private fun ensureInit() {
-        if (apiKey == null) {
+        // Set last by configure(): on another thread, update() can also come while the first configure() is running
+        if (!::updater.isInitialized) {
             throw LingoHubSDKError("The apiKey is missing.")
         }
     }
@@ -253,20 +264,24 @@ object LingoHub {
      * waits for [block] meanwhile, so what [block] changes, such as the live bundle, changes entirely before
      * the app configures the SDK again, or not at all. Keep [block] brief: configure() usually runs on the main thread.
      */
-    internal fun runIfConfigured(generation: Long, block: () -> Unit): Boolean = synchronized(configurationLock) {
+    internal fun runIfConfigured(generation: Long, block: () -> Unit): Boolean = synchronized(generationLock) {
         if (generation != configurationGeneration) return false
         block()
         true
     }
 
     /**
-     * Serves a release an update cycle just activated (see Updater) and tells the listeners. What its lookups
-     * need is built on [dispatcher]: that takes too long for the main thread.
+     * Serves a release an update cycle just activated in [files] (see Updater) and tells the listeners. What its
+     * lookups need is built on [dispatcher]: that takes too long for the main thread.
      */
-    internal suspend fun onBundleUpdated(bundleInfo: BundleInfo, dispatcher: CoroutineDispatcher) {
+    internal suspend fun onBundleUpdated(
+        bundleInfo: BundleInfo,
+        dispatcher: CoroutineDispatcher,
+        files: IFileHelper = fileHelper
+    ) {
         // Await the disk read before notifying listeners, so lookups they
         // trigger already resolve against the new release.
-        if (!withContext(dispatcher) { bundleHelper.refresh(replacesLoaded = true) }) {
+        if (!withContext(dispatcher) { bundleHelper.refresh(files) }) {
             throw LingoHubSDKError("The new LingoHub bundle can't be read, the app keeps the previous one.")
         }
         LingoHubLogger.logger.onInfo("downloaded new bundle with id: ${bundleInfo.id}")
@@ -274,10 +289,13 @@ object LingoHub {
         updateManager.notifyDataChanged()
     }
 
-    internal suspend fun purgeBundleOnAppUpdate() {
+    internal suspend fun purgeBundleOnAppUpdate(
+        preferences: IPreferences = this.preferences,
+        fileHelper: IFileHelper = this.fileHelper,
+        currentAppVersion: String = appVersionName
+    ) {
         val savedMetadata = preferences.getBundleMetadata()
         val bundleAppVersion = savedMetadata?.appVersion
-        val currentAppVersion = appVersionName
 
         LingoHubLogger
             .logger.onInfo("checking metadata $savedMetadata")

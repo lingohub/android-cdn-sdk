@@ -164,9 +164,11 @@ internal class Updater(
                 download(bundleInfo)
             }
             LingoHub.bundleTransitionLock.withLock {
-                LingoHub.fileHelper.stageBundle(archive)
-                activate(bundleInfo)
-                LingoHub.onBundleUpdated(bundleInfo, ioDispatcher)
+                // The app can configure the SDK with another storage at any time: what goes live here is read here
+                val files = LingoHub.fileHelper
+                files.stageBundle(archive)
+                activate(bundleInfo, files)
+                LingoHub.onBundleUpdated(bundleInfo, ioDispatcher, files)
             }
             LingoHubLogger.logger.onDebug("finished")
         }
@@ -176,17 +178,17 @@ internal class Updater(
          * a release must not go live once the app has configured the SDK again, and a check with the new
          * configuration must find the metadata of the bundle that is live.
          */
-        private suspend fun activate(bundleInfo: BundleInfo) {
+        private suspend fun activate(bundleInfo: BundleInfo, files: IFileHelper) {
             val activated = withContext(ioDispatcher) {
                 LingoHub.runIfConfigured(context.generation) {
-                    LingoHub.fileHelper.activateStagedBundle()
+                    files.activateStagedBundle()
                     val metadata = BundleMetadata(bundleInfo.id, context.appVersion)
                     LingoHubLogger.logger.onDebug("saving bundle meta: $metadata")
                     LingoHub.preferences.saveBundleMetadata(metadata)
                 }
             }
             if (!activated) {
-                LingoHub.fileHelper.discardStagedBundle()
+                files.discardStagedBundle()
                 throw CycleSuperseded()
             }
         }
