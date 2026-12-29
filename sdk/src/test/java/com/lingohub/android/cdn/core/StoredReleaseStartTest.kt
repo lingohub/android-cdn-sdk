@@ -1,5 +1,6 @@
 package com.lingohub.android.cdn.core
 
+import android.content.Context
 import com.lingohub.android.cdn.data.Api
 import com.lingohub.android.cdn.data.ICoroutineScope
 import com.lingohub.android.cdn.data.PackageRequest
@@ -35,6 +36,7 @@ import org.mockito.kotlin.whenever
 import retrofit2.Response
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -171,13 +173,61 @@ class StoredReleaseStartTest : BaseContextTest() {
         val first = thread { configure("first-api-key") }
         firstIsRunning.await()
         val second = thread { configure("second-api-key") }
-        second.join(200)
-        assertEquals("first-api-key", LingoHub.apiKey, "The second call must wait for the first one")
-        finishFirst.countDown()
-        listOf(first, second).forEach { it.join() }
+        try {
+            while (!second.waitsToConfigure() && keysSeen.size == 1) Thread.sleep(1)
+            assertEquals(listOf("first-api-key"), keysSeen.toList(), "The second call must wait for the first one")
+        } finally {
+            finishFirst.countDown()
+            listOf(first, second).forEach { it.join() }
+        }
         awaitBundleTransitions()
 
         assertEquals(listOf("first-api-key", "second-api-key"), keysSeen.toList())
+    }
+
+    /** Whether it is held back by the lock of configure(), not by one of the mocks. */
+    private fun Thread.waitsToConfigure() =
+        state == Thread.State.BLOCKED && stackTrace.firstOrNull()?.className == LingoHub::class.java.name
+
+    @Test
+    fun `an update cycle that is superseded doesn't wait for configure()`() {
+        val generation = LingoHub.configurationGeneration
+        var stillConfigured: Boolean? = null
+        whenever(packageManger.getPackageInfo("", 0)).thenAnswer {
+            // The cycle ends on the main thread while another thread of the app configures the SDK
+            val cycle = CompletableFuture.supplyAsync { LingoHub.runIfConfigured(generation) { } }
+            stillConfigured = runCatching { cycle.get(5, TimeUnit.SECONDS) }.getOrNull()
+            packageInfo
+        }
+
+        configure()
+
+        assertEquals(false, stillConfigured)
+    }
+
+    @Test
+    fun `an outdated release is only removed from the storage it is in`(@TempDir otherFilesDir: File) {
+        // Such as the storage that is available before the user unlocks the device, and the one after
+        val otherPreferences = InMemorySharedPreferences()
+        val otherContext: Context = mock()
+        whenever(otherContext.packageManager).thenReturn(packageManger)
+        whenever(otherContext.packageName).thenReturn("")
+        whenever(otherContext.filesDir).thenReturn(otherFilesDir)
+        whenever(otherContext.getSharedPreferences(any(), any())).thenReturn(otherPreferences)
+        storeRelease("of the other storage", otherFilesDir)
+        Preferences(otherContext).saveBundleMetadata(BundleMetadata("installed-release", "1.0"))
+        LingoHub.preferences.saveBundleMetadata(BundleMetadata("release-of-the-old-app", "0.9"))
+        holdTheNextRead()
+
+        configure()
+        readStarted.await()
+        LingoHub.configure(otherContext, "test-api-key", Environment.TEST)
+        finishReading.countDown()
+        awaitBundleTransitions()
+
+        assertEquals("Hello of the other storage", greeting())
+        assertEquals("installed-release", LingoHub.preferences.getBundleMetadata()?.bundleIdentifier)
+        assertEquals(emptyList<String>(), filesDir.list()?.toList())
     }
 
     @Test
@@ -244,9 +294,9 @@ class StoredReleaseStartTest : BaseContextTest() {
         }.whenever(storedPreferences).getString(Preferences.BUNDLE_ID, null)
     }
 
-    private fun storeRelease(version: String) {
-        File(filesDir, "lingohub").mkdirs()
-        File(filesDir, "lingohub/strings.json").writeText(
+    private fun storeRelease(version: String, storage: File = filesDir) {
+        File(storage, "lingohub").mkdirs()
+        File(storage, "lingohub/strings.json").writeText(
             """[{"iso":"en","items":[{"key":"greeting","type":"TEXT","value":"Hello $version"}]}]"""
         )
     }

@@ -1,5 +1,6 @@
 package com.lingohub.android.cdn.utils
 
+import com.lingohub.android.cdn.data.IFileHelper
 import com.lingohub.android.cdn.data.IRepository
 import com.lingohub.android.cdn.data.Repository
 import com.lingohub.android.cdn.data.model.Bundle
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
+import org.mockito.kotlin.mock
 import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
@@ -34,14 +36,17 @@ class BundleHelperTest {
         currentLocale: Locale = Locale.JAPANESE,
         languageMatcher: LanguageMatcher = LanguageMatcher(LanguageMatcherTest::likelySubtags),
         createRepository: (Bundle) -> IRepository = ::Repository
-    ) = BundleHelper(
-        readBundle = readBundle,
-        languageMatcher = languageMatcher,
-        readPreviousBundle = { previousBundlesOnDisk },
-        deletePreviousBundle = { previousBundlesOnDisk = null },
-        createRepository = createRepository,
-        currentLocale = { currentLocale }
-    )
+    ): BundleHelper {
+        val readLiveBundle = readBundle
+        val files = object : IFileHelper by mock() {
+            override suspend fun readBundle() = readLiveBundle()
+            override suspend fun readPreviousBundle() = previousBundlesOnDisk
+            override suspend fun deletePreviousBundle() {
+                previousBundlesOnDisk = null
+            }
+        }
+        return BundleHelper({ files }, languageMatcher, createRepository, currentLocale = { currentLocale })
+    }
 
     @Test
     fun `no release is served before the first refresh`() {

@@ -74,10 +74,15 @@ object LingoHub {
     // cannot interleave and an older snapshot can never be published last.
     internal val bundleTransitionLock = Mutex()
 
-    // Counts configure() calls. An update cycle belongs to the configuration it started with: once the
-    // app configures the SDK again, the cycle stops without changes (see Updater and runIfConfigured).
+    // One configure() call at a time: an updater must never get a part of its configuration from another call.
     private val configurationLock = Any()
 
+    // Guards configurationGeneration. Only held for a moment: update cycles take it on the main thread, which
+    // must not wait for a configure() call on another thread.
+    private val generationLock = Any()
+
+    // Counts configure() calls. An update cycle belongs to the configuration it started with: once the
+    // app configures the SDK again, the cycle stops without changes (see Updater and runIfConfigured).
     @Volatile
     internal var configurationGeneration = 0L
         private set
@@ -107,10 +112,9 @@ object LingoHub {
         environment: Environment? = Environment.PRODUCTION,
         logLevel: LingoHubLogLevel = LingoHubLogLevel.NONE
     ) = synchronized(configurationLock) {
-        // One call at a time: an updater must never get a part of its configuration from another call.
         // Supersedes running update cycles before anything changes; one that is activating its
         // release right now finishes that first (see runIfConfigured)
-        configurationGeneration++
+        synchronized(generationLock) { configurationGeneration++ }
         LingoHubLogger.init(logLevel)
         SnapKitHelper.enableIfTest()
         this.environment = environment ?: Environment.PRODUCTION
@@ -144,11 +148,15 @@ object LingoHub {
         val firstRead = !storedReleaseRequested
         storedReleaseRequested = true
         if (firstRead) storedReleaseGate.close()
+        // The next configure() can replace them, with those of another storage, before this is done
+        val preferences = preferences
+        val fileHelper = fileHelper
+        val appVersion = appVersionName
         storedReleaseRead = CoroutineScope(diskDispatcher).launch {
             bundleTransitionLock.withLock {
                 try {
-                    purgeBundleOnAppUpdate()
-                    bundleHelper.refresh()
+                    purgeBundleOnAppUpdate(preferences, fileHelper, appVersion)
+                    bundleHelper.refresh(fileHelper)
                 } finally {
                     if (firstRead) storedReleaseGate.open()
                 }
@@ -254,7 +262,7 @@ object LingoHub {
      * waits for [block] meanwhile, so what [block] changes, such as the live bundle, changes entirely before
      * the app configures the SDK again, or not at all. Keep [block] brief: configure() usually runs on the main thread.
      */
-    internal fun runIfConfigured(generation: Long, block: () -> Unit): Boolean = synchronized(configurationLock) {
+    internal fun runIfConfigured(generation: Long, block: () -> Unit): Boolean = synchronized(generationLock) {
         if (generation != configurationGeneration) return false
         block()
         true
@@ -275,10 +283,13 @@ object LingoHub {
         updateManager.notifyDataChanged()
     }
 
-    internal suspend fun purgeBundleOnAppUpdate() {
+    internal suspend fun purgeBundleOnAppUpdate(
+        preferences: IPreferences = this.preferences,
+        fileHelper: IFileHelper = this.fileHelper,
+        currentAppVersion: String = appVersionName
+    ) {
         val savedMetadata = preferences.getBundleMetadata()
         val bundleAppVersion = savedMetadata?.appVersion
-        val currentAppVersion = appVersionName
 
         LingoHubLogger
             .logger.onInfo("checking metadata $savedMetadata")

@@ -2,6 +2,7 @@ package com.lingohub.android.cdn.utils
 
 import com.lingohub.android.cdn.core.LingoHub
 import com.lingohub.android.cdn.core.LocaleProvider
+import com.lingohub.android.cdn.data.IFileHelper
 import com.lingohub.android.cdn.data.IRepository
 import com.lingohub.android.cdn.data.Repository
 import com.lingohub.android.cdn.data.model.Bundle
@@ -9,10 +10,8 @@ import java.util.*
 import java.util.concurrent.ConcurrentHashMap
 
 internal class BundleHelper(
-    private val readBundle: suspend () -> List<Bundle>? = { LingoHub.fileHelper.readBundle() },
+    private val currentFiles: () -> IFileHelper = { LingoHub.fileHelper },
     private val languageMatcher: LanguageMatcher = LanguageMatcher(),
-    private val readPreviousBundle: suspend () -> List<Bundle>? = { LingoHub.fileHelper.readPreviousBundle() },
-    private val deletePreviousBundle: suspend () -> Unit = { LingoHub.fileHelper.deletePreviousBundle() },
     private val createRepository: (Bundle) -> IRepository = ::Repository,
     private val currentLocale: () -> Locale = { LocaleProvider.currentLocale }
 ) {
@@ -28,15 +27,15 @@ internal class BundleHelper(
      * any. The next app start tries the live bundle again, then without another one in memory. Suspends until the
      * new state is visible so callers can order "bundle refreshed" strictly before listener notification.
      */
-    suspend fun refresh(): Boolean {
-        val live = load(readBundle)
+    suspend fun refresh(files: IFileHelper = currentFiles()): Boolean {
+        val live = load(files::readBundle)
         if (live != null) {
             release = live
-            deletePreviousBundle()
+            files.deletePreviousBundle()
             return true
         }
         // The release loaded so far is the previous one, unless the app has just started
-        if (release == null) release = load(readPreviousBundle)
+        if (release == null) release = load(files::readPreviousBundle)
         return false
     }
 
