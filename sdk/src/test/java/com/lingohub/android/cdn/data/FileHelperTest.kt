@@ -4,6 +4,7 @@ import com.lingohub.android.cdn.data.model.Bundle
 import com.lingohub.android.cdn.data.model.Item
 import com.lingohub.android.cdn.utils.LingoHubLogLevel
 import com.lingohub.android.cdn.utils.LingoHubLogger
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -11,16 +12,21 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -54,7 +60,8 @@ class FileHelperTest {
         assertEquals("de.json", extractedFiles[0].name)
         assertEquals("en.json", extractedFiles[1].name)
         assertFalse(stagingDir.exists(), "staging directory should be gone after install")
-        assertFalse(backupDir.exists(), "backup directory should be gone after install")
+        assertFalse(backupDir.exists(), "there is no previous bundle")
+        assertEquals(emptyList<String>(), leftovers())
     }
 
     @Test
@@ -67,10 +74,65 @@ class FileHelperTest {
     }
 
     @Test
+    fun `the previous bundle stays until the live one was read`() = runTest {
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "Hello"))
+        assertNull(fileHelper.readPreviousBundle())
+
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "Hi there"))
+        assertEquals("Hello", fileHelper.readPreviousBundle()?.greeting())
+
+        fileHelper.deletePreviousBundle()
+        assertNull(fileHelper.readPreviousBundle())
+        assertEquals("Hi there", fileHelper.readBundle()?.greeting())
+        assertEquals(emptyList<String>(), leftovers())
+    }
+
+    @Test
+    fun `a release replaces a live bundle that couldn't be read, and the previous one stays`() = runTest {
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "Hello"))
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "too large"))
+
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "Hi there"))
+
+        assertEquals("Hi there", fileHelper.readBundle()?.greeting())
+        assertEquals("Hello", fileHelper.readPreviousBundle()?.greeting())
+        assertEquals(listOf("lingohub-old/en.json"), leftovers())
+    }
+
+    @Test
+    fun `what an interrupted update left behind is removed, the bundles stay`() = runTest {
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "Hello"))
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "Hi there"))
+        fileHelper.stageBundle(fileHelper.saveArchive(zipWithBundle("en", "greeting", "staged")))
+        fileHelper.saveArchive(zipWithBundle("en", "greeting", "downloaded"))
+        assertEquals(3, leftovers().size)
+
+        FileHelper(tempDir).removeUnfinishedInstall()
+
+        assertEquals(listOf("lingohub-old/en.json"), leftovers())
+        assertEquals("Hi there", fileHelper.readBundle()?.greeting())
+        assertEquals("Hello", fileHelper.readPreviousBundle()?.greeting())
+    }
+
+    @Test
+    fun `an archive can be downloaded while the bundles are read and replaced`() = runTest {
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "Hello"))
+        val archive = fileHelper.saveArchive(zipWithBundle("en", "greeting", "downloaded first"))
+
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "Hi there"))
+        fileHelper.readBundle()
+        fileHelper.deletePreviousBundle()
+
+        fileHelper.stageBundle(archive)
+        fileHelper.activateStagedBundle()
+        assertEquals("downloaded first", fileHelper.readBundle()?.greeting())
+    }
+
+    @Test
     fun `a staged bundle goes live only once activated`() = runTest {
         fileHelper.installBundle(zipWithBundle("en", "greeting", "Hello"))
 
-        fileHelper.stageBundle(zipWithBundle("en", "greeting", "Hi there"))
+        fileHelper.stageBundle(fileHelper.saveArchive(zipWithBundle("en", "greeting", "Hi there")))
         assertEquals("Hello", fileHelper.readBundle()?.single()?.items?.single()?.value)
 
         fileHelper.activateStagedBundle()
@@ -82,7 +144,7 @@ class FileHelperTest {
     fun `a discarded staged bundle leaves the live bundle alone`() = runTest {
         fileHelper.installBundle(zipWithBundle("en", "greeting", "Hello"))
 
-        fileHelper.stageBundle(zipWithBundle("en", "greeting", "Hi there"))
+        fileHelper.stageBundle(fileHelper.saveArchive(zipWithBundle("en", "greeting", "Hi there")))
         fileHelper.discardStagedBundle()
 
         assertEquals("Hello", fileHelper.readBundle()?.single()?.items?.single()?.value)
@@ -129,8 +191,17 @@ class FileHelperTest {
 
     @Test
     fun `installBundle rejects archives exceeding the uncompressed size limit`() = runTest {
-        fileHelper = FileHelper(tempDir, maxTotalUncompressedBytes = 64)
-        val zipBytes = createTestZip(mapOf("en.json" to "x".repeat(1024)))
+        val zipBytes = createTestZip(mapOf("en.json" to "[" + " ".repeat(100_000) + "]"))
+        assertTrue(zipBytes.size < 1_000)
+        fileHelper = FileHelper(tempDir, maxTotalUncompressedBytes = 50_000)
+
+        assertInstallFails(zipBytes)
+    }
+
+    @Test
+    fun `installBundle rejects archives that are larger than the limit themselves`() = runTest {
+        val zipBytes = createTestZip(mapOf("en.json" to "[]"))
+        fileHelper = FileHelper(tempDir, maxTotalUncompressedBytes = zipBytes.size - 1L)
 
         assertInstallFails(zipBytes)
     }
@@ -138,6 +209,66 @@ class FileHelperTest {
     @Test
     fun `installBundle rejects content that is not a ZIP archive`() = runTest {
         assertInstallFails("<html>gateway error</html>".toByteArray())
+    }
+
+    @Test
+    fun `an archive cut off at any point is rejected and leaves the installed bundle alone`() = runTest {
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "Hello"))
+        val zipBytes = createTestZip(mapOf(
+            "en.json" to json.encodeToString(listOf(bundle("en", "greeting", "Hi there"))),
+            "de.json" to json.encodeToString(listOf(bundle("de", "greeting", "Hallo")))
+        ))
+
+        for (length in zipBytes.indices) {
+            assertInstallFails(zipBytes.copyOf(length))
+            assertEquals(emptyList<String>(), leftovers(), "nothing may be left after $length bytes")
+        }
+
+        assertEquals("Hello", fileHelper.readBundle()?.single()?.items?.single()?.value)
+    }
+
+    @Test
+    fun `installBundle rejects an archive with a damaged entry`() = runTest {
+        val content = json.encodeToString(listOf(bundle("en", "greeting", "Hello")))
+        val zipBytes = createStoredZip("en.json", content.toByteArray())
+        val position = String(zipBytes, Charsets.ISO_8859_1).indexOf("Hello")
+        zipBytes[position] = 'J'.code.toByte()
+
+        assertInstallFails(zipBytes)
+    }
+
+    @Test
+    fun `installBundle closes the download and removes the archive`() = runTest {
+        var closed = false
+        val download = object : FilterInputStream(zipWithBundle("en", "greeting", "Hello")) {
+            override fun close() {
+                closed = true
+                super.close()
+            }
+        }
+
+        fileHelper.installBundle(download)
+
+        assertTrue(closed)
+        assertEquals(listOf("en.json"), bundleDir.list()?.toList())
+        assertEquals(emptyList<String>(), leftovers())
+    }
+
+    @Test
+    fun `a download that breaks off leaves nothing behind`() = runTest {
+        var closed = false
+        val download = object : InputStream() {
+            private var bytes = 0
+            override fun read(): Int = if (bytes++ < 10_000) 'P'.code else throw IOException("connection lost")
+            override fun close() {
+                closed = true
+            }
+        }
+
+        assertThrows(IOException::class.java) { runBlocking { fileHelper.saveArchive(download) } }
+
+        assertTrue(closed)
+        assertEquals(emptyList<String>(), leftovers())
     }
 
     @Test
@@ -159,12 +290,12 @@ class FileHelperTest {
         // Interrupted-install state plus a stale staging leftover.
         assertTrue(bundleDir.renameTo(backupDir))
         stagingDir.mkdirs()
+        fileHelper.saveArchive(zipWithBundle("en", "greeting", "downloaded"))
 
         fileHelper.deleteBundle()
 
         assertEquals(emptyList<Bundle>(), fileHelper.readBundle(), "purged bundle must not be resurrected from lingohub-old")
-        assertFalse(backupDir.exists())
-        assertFalse(stagingDir.exists())
+        assertEquals(emptyList<String>(), tempDir.list()?.toList())
     }
 
     @Test
@@ -198,6 +329,31 @@ class FileHelperTest {
     }
 
     @Test
+    fun `a live bundle whose directory can't be read is not an empty one`() = runTest {
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "Hello"))
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "Hi there"))
+        bundleDir.deleteRecursively()
+        bundleDir.writeText("not a directory")
+
+        assertNull(fileHelper.readBundle())
+        assertEquals("Hello", fileHelper.readPreviousBundle()?.greeting())
+    }
+
+    @Test
+    fun `a bundle that can't be recovered is not an empty one`() = runTest {
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "Hello"))
+        assertTrue(bundleDir.renameTo(backupDir))
+        assumeTrue(tempDir.setWritable(false) && !File(tempDir, "probe").mkdir(), "this user can write everywhere")
+
+        try {
+            assertNull(fileHelper.readBundle())
+            assertEquals("Hello", fileHelper.readPreviousBundle()?.greeting())
+        } finally {
+            tempDir.setWritable(true)
+        }
+    }
+
+    @Test
     fun `test readBundle reads and groups bundles correctly`() = runTest {
         bundleDir.mkdirs()
         File(bundleDir, "en1.json").writeText(json.encodeToString(listOf(bundle("en", "key1", "Value 1"))))
@@ -221,6 +377,52 @@ class FileHelperTest {
 
         assertEquals(listOf("key1", "key2"), enBundles?.first()?.items?.map { it.key }?.sorted())
         assertEquals(listOf("key1"), deBundles?.first()?.items?.map { it.key })
+    }
+
+    @Test
+    fun `readBundle merges the languages of several files in the order it reads them`() = runTest {
+        bundleDir.mkdirs()
+        File(bundleDir, "a.json").writeText(
+            json.encodeToString(listOf(bundle("en", "a", "A"), bundle("de", "a", "A de"), bundle("en", "a", "Again")))
+        )
+        File(bundleDir, "b.json").writeText(json.encodeToString(listOf(bundle("de", "b", "B de"))))
+
+        val items = fileHelper.readBundle().orEmpty().associate { bundle -> bundle.iso to bundle.items.map { it.value } }
+
+        assertEquals(setOf("en", "de"), items.keys)
+        assertEquals(listOf("A", "Again"), items["en"])
+        assertEquals(setOf("A de", "B de"), items["de"]?.toSet())
+    }
+
+    @Test
+    fun `the languages of a release share their keys`() = runTest {
+        bundleDir.mkdirs()
+        File(bundleDir, "a.json").writeText(
+            json.encodeToString(listOf(bundle("en", "greeting", "Hello"), bundle("de", "greeting", "Hallo")))
+        )
+
+        val keys = fileHelper.readBundle().orEmpty().map { it.items.single().key }
+
+        assertEquals(listOf("greeting", "greeting"), keys)
+        assertSame(keys.first(), keys.last())
+    }
+
+    @Test
+    fun `an empty file of a release has no languages`() = runTest {
+        fileHelper.installBundle(ByteArrayInputStream(createTestZip(mapOf("empty.json" to "[]"))))
+
+        assertEquals(emptyList<Bundle>(), fileHelper.readBundle())
+    }
+
+    @Test
+    fun `installBundle rejects a file that breaks off or goes on after its end`() = runTest {
+        val content = json.encodeToString(listOf(bundle("en", "greeting", "Hello"), bundle("de", "greeting", "Hallo")))
+
+        assertInstallFails(createTestZip(mapOf("en.json" to content.dropLast(1))))
+        assertInstallFails(createTestZip(mapOf("en.json" to content.dropLast(content.length / 2))))
+        assertInstallFails(createTestZip(mapOf("en.json" to "$content]")))
+        assertInstallFails(createTestZip(mapOf("en.json" to content.drop(1).dropLast(1))))
+        assertInstallFails(createTestZip(mapOf("en.json" to "")))
     }
 
     @Test
@@ -250,10 +452,18 @@ class FileHelperTest {
     }
 
     /** Stages and activates a release archive, as an update cycle does. */
-    private suspend fun FileHelper.installBundle(inputStream: InputStream) {
-        stageBundle(inputStream)
+    private suspend fun FileHelper.installBundle(download: InputStream) {
+        stageBundle(saveArchive(download))
         activateStagedBundle()
     }
+
+    /** The files outside the live bundle. */
+    private fun leftovers() = tempDir.walk()
+        .filter { it.isFile && !it.startsWith(bundleDir) }
+        .map { it.toRelativeString(tempDir) }
+        .toList()
+
+    private fun List<Bundle>.greeting() = single().items.single().value
 
     private suspend fun assertInstallFails(zipBytes: ByteArray) {
         try {
@@ -269,6 +479,20 @@ class FileHelperTest {
 
     private fun zipWithBundle(iso: String, key: String, value: String): ByteArrayInputStream =
         ByteArrayInputStream(createTestZip(mapOf("$iso.json" to json.encodeToString(listOf(bundle(iso, key, value))))))
+
+    /** An uncompressed entry: a changed byte is only noticed by its checksum. */
+    private fun createStoredZip(name: String, content: ByteArray): ByteArray {
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            zos.putNextEntry(ZipEntry(name).apply {
+                method = ZipEntry.STORED
+                size = content.size.toLong()
+                crc = CRC32().apply { update(content) }.value
+            })
+            zos.write(content)
+        }
+        return baos.toByteArray()
+    }
 
     private fun createTestZip(files: Map<String, String>): ByteArray {
         val baos = ByteArrayOutputStream()

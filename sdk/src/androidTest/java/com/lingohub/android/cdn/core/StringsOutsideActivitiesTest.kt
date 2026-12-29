@@ -55,6 +55,13 @@ class StringsOutsideActivitiesTest {
     }
 
     @Test
+    fun theFirstLookupAfterConfigureShowsTheStoredRelease() {
+        val application = ApplicationProvider.getApplicationContext<TestApplication>()
+
+        assertEquals("First lookup from the release", application.firstLookupAfterConfigure)
+    }
+
+    @Test
     fun applicationContextServesTheRelease() {
         val applicationContext = context.applicationContext
 

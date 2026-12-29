@@ -56,11 +56,15 @@ class ConfigurationChangeTest {
             assertEquals(textSize, kept.getDimension(R.dimen.lh_test_text_size), 0f)
             assertEquals(base.resources.configuration, application.resources.configuration)
         } finally {
-            shell(
-                if (originalSetting == "null") "settings delete system font_scale"
-                else "settings put system font_scale $originalSetting"
-            )
-            waitUntil("font scale restored") { base.resources.configuration.fontScale == originalScale }
+            // Repeated: Android 16 saves the scale of the change a moment later, which can undo this.
+            waitUntil("font scale restored") {
+                shell(
+                    if (originalSetting == "null") "settings delete system font_scale"
+                    else "settings put system font_scale $originalSetting"
+                )
+                SystemClock.sleep(500)
+                base.resources.configuration.fontScale == originalScale
+            }
         }
     }
 

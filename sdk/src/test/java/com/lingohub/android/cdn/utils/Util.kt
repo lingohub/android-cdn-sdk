@@ -9,7 +9,6 @@ import com.lingohub.android.cdn.core.LingoHub
 import com.lingohub.android.cdn.data.IRepository
 import com.lingohub.android.cdn.data.model.Environment
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.withLock
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 
@@ -35,13 +34,9 @@ fun configureLingoHub(context: Context) {
     awaitBundleTransitions()
 }
 
-/**
- * Waits until `configure()`'s startup refresh is done. It holds `LingoHub.bundleTransitionLock` across a
- * hop to `Dispatchers.IO`; resumed only after the test reset `Dispatchers.Main`, it would never release the
- * lock, and every later install in the test JVM would hang.
- */
+/** Waits until `configure()` has read the stored release, so that it can't interfere with what the test does next. */
 internal fun awaitBundleTransitions() = runBlocking {
-    LingoHub.bundleTransitionLock.withLock { }
+    LingoHub.storedReleaseRead.join()
 }
 
 internal fun createRepository(nameId: String, quantity: String? = null, text: CharSequence? = null, textArray: Array<CharSequence>? = null): IRepository {
