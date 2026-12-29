@@ -20,10 +20,11 @@ class StringsByKeyTest {
     fun resetLocale() = LingoHub.setLocale(Locale.ENGLISH)
 
     @Test
-    fun aLookupBeforeConfigureReturnsNull() {
+    fun aStoredTextIsServedFromConfigureOn() {
         val application = ApplicationProvider.getApplicationContext<TestApplication>()
 
         assertNull(application.textByKeyBeforeConfigure)
+        assertEquals("Text by key from the release", application.textByKeyAfterConfigure)
     }
 
     @Test

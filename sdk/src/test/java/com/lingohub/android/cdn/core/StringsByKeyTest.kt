@@ -83,6 +83,8 @@ class StringsByKeyTest : BaseContextTest() {
         assertNull(LingoHub.getString("promo_42"))
         assertNull(LingoHub.getString("promo_42", "Alex"))
         assertNull(LingoHub.getStringArray("promo_42"))
+        assertNull(LingoHub.getQuantityString("promo_42", 3))
+        assertNull(LingoHub.getQuantityString("promo_42", 3, 3))
     }
 
     @Test

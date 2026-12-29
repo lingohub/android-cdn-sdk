@@ -403,6 +403,8 @@ object LingoHub {
     private fun quantityText(key: String, quantity: Int, locale: Locale): String? {
         // One repository for both lookups: a release installed in between must not mix with this one.
         val repository = getRepository(locale)
+        // Also keeps Android's plural rules, which unit tests of an app don't have, out of the way
+        if (repository === emptyRepository) return null
         val text = repository.getPlural(key, pluralKeyword(quantity, locale))
             ?: repository.getPlural(key, PluralRules.KEYWORD_OTHER)
         return text?.toString()
