@@ -4,6 +4,7 @@ import com.lingohub.android.cdn.data.model.Bundle
 import com.lingohub.android.cdn.data.model.Item
 import com.lingohub.android.cdn.utils.LingoHubLogLevel
 import com.lingohub.android.cdn.utils.LingoHubLogger
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -11,6 +12,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.BeforeEach
@@ -19,8 +21,10 @@ import org.junit.jupiter.api.io.TempDir
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -129,8 +133,17 @@ class FileHelperTest {
 
     @Test
     fun `installBundle rejects archives exceeding the uncompressed size limit`() = runTest {
-        fileHelper = FileHelper(tempDir, maxTotalUncompressedBytes = 64)
-        val zipBytes = createTestZip(mapOf("en.json" to "x".repeat(1024)))
+        val zipBytes = createTestZip(mapOf("en.json" to "[" + " ".repeat(100_000) + "]"))
+        assertTrue(zipBytes.size < 1_000)
+        fileHelper = FileHelper(tempDir, maxTotalUncompressedBytes = 50_000)
+
+        assertInstallFails(zipBytes)
+    }
+
+    @Test
+    fun `installBundle rejects archives that are larger than the limit themselves`() = runTest {
+        val zipBytes = createTestZip(mapOf("en.json" to "[]"))
+        fileHelper = FileHelper(tempDir, maxTotalUncompressedBytes = zipBytes.size - 1L)
 
         assertInstallFails(zipBytes)
     }
@@ -138,6 +151,59 @@ class FileHelperTest {
     @Test
     fun `installBundle rejects content that is not a ZIP archive`() = runTest {
         assertInstallFails("<html>gateway error</html>".toByteArray())
+    }
+
+    @Test
+    fun `an archive cut off at any point is rejected and leaves the installed bundle alone`() = runTest {
+        fileHelper.installBundle(zipWithBundle("en", "greeting", "Hello"))
+        val zipBytes = createTestZip(mapOf(
+            "en.json" to json.encodeToString(listOf(bundle("en", "greeting", "Hi there"))),
+            "de.json" to json.encodeToString(listOf(bundle("de", "greeting", "Hallo")))
+        ))
+
+        for (length in zipBytes.indices) {
+            assertInstallFails(zipBytes.copyOf(length))
+            assertEquals(listOf("lingohub"), tempDir.list()?.toList(), "nothing may be left after $length bytes")
+        }
+
+        assertEquals("Hello", fileHelper.readBundle()?.single()?.items?.single()?.value)
+    }
+
+    @Test
+    fun `installBundle rejects an archive with a damaged entry`() = runTest {
+        val content = json.encodeToString(listOf(bundle("en", "greeting", "Hello")))
+        val zipBytes = createStoredZip("en.json", content.toByteArray())
+        val position = String(zipBytes, Charsets.ISO_8859_1).indexOf("Hello")
+        zipBytes[position] = 'J'.code.toByte()
+
+        assertInstallFails(zipBytes)
+    }
+
+    @Test
+    fun `installBundle closes the download and removes the archive`() = runTest {
+        var closed = false
+        val download = object : FilterInputStream(zipWithBundle("en", "greeting", "Hello")) {
+            override fun close() {
+                closed = true
+                super.close()
+            }
+        }
+
+        fileHelper.installBundle(download)
+
+        assertTrue(closed)
+        assertEquals(listOf("en.json"), bundleDir.list()?.toList())
+    }
+
+    @Test
+    fun `a download that breaks off leaves nothing behind`() = runTest {
+        val download = object : InputStream() {
+            override fun read(): Int = throw IOException("connection lost")
+        }
+
+        assertThrows(IOException::class.java) { runBlocking { fileHelper.stageBundle(download) } }
+
+        assertEquals(emptyList<String>(), tempDir.list()?.toList())
     }
 
     @Test
@@ -269,6 +335,20 @@ class FileHelperTest {
 
     private fun zipWithBundle(iso: String, key: String, value: String): ByteArrayInputStream =
         ByteArrayInputStream(createTestZip(mapOf("$iso.json" to json.encodeToString(listOf(bundle(iso, key, value))))))
+
+    /** An uncompressed entry: a changed byte is only noticed by its checksum. */
+    private fun createStoredZip(name: String, content: ByteArray): ByteArray {
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            zos.putNextEntry(ZipEntry(name).apply {
+                method = ZipEntry.STORED
+                size = content.size.toLong()
+                crc = CRC32().apply { update(content) }.value
+            })
+            zos.write(content)
+        }
+        return baos.toByteArray()
+    }
 
     private fun createTestZip(files: Map<String, String>): ByteArray {
         val baos = ByteArrayOutputStream()

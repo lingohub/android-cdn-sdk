@@ -8,7 +8,10 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
-import java.util.zip.ZipInputStream
+import java.io.OutputStream
+import java.util.zip.CRC32
+import java.util.zip.CheckedInputStream
+import java.util.zip.ZipFile
 
 
 internal interface IFileHelper {
@@ -45,6 +48,8 @@ internal class FileHelper(
     private companion object {
         // Must stay "lingohub": existing installs keep their downloaded bundle here.
         private const val BUNDLE_DIR_NAME = "lingohub"
+        // Entries have to end with .json, so none can replace the archive while it is extracted.
+        private const val ARCHIVE_FILE_NAME = "release.zip"
         private const val MAX_ENTRIES = 1_000
         private const val MAX_TOTAL_UNCOMPRESSED_BYTES = 100L * 1024 * 1024
         private val json = Json { ignoreUnknownKeys = true }
@@ -56,7 +61,13 @@ internal class FileHelper(
             throw IOException("Failed to create staging directory: ${stagingDir.absolutePath}")
         }
         try {
-            extractInto(stagingDir, inputStream)
+            // In the staging directory, so that every way a failed or interrupted install is cleaned up removes it.
+            val archive = File(stagingDir, ARCHIVE_FILE_NAME)
+            saveArchive(archive, inputStream)
+            extractInto(stagingDir, archive)
+            if (!archive.delete()) {
+                throw IOException("Failed to delete the extracted archive: ${archive.absolutePath}")
+            }
             // Decode the staged bundle before it can replace the live one, so
             // a release with malformed content can never destroy the last
             // known-good bundle.
@@ -75,16 +86,27 @@ internal class FileHelper(
         stagingDir.deleteRecursively()
     }
 
-    private fun extractInto(targetDir: File, inputStream: InputStream) {
+    private fun saveArchive(archive: File, inputStream: InputStream) {
+        inputStream.use { input ->
+            archive.outputStream().use { out ->
+                input.copyTo(out, maxTotalUncompressedBytes) { "Bundle archive rejected: larger than $it bytes" }
+            }
+        }
+    }
+
+    /**
+     * Extracts by the list of files at the end of the archive. A download that was cut off doesn't have it, while
+     * reading the archive from its start can't tell a missing file from the end of the archive.
+     */
+    private fun extractInto(targetDir: File, archive: File) {
         val targetPrefix = targetDir.canonicalPath + File.separator
         val seenPaths = mutableSetOf<String>()
         var entryCount = 0
-        var totalBytes = 0L
+        var remainingBytes = maxTotalUncompressedBytes
 
-        ZipInputStream(inputStream).use { zis ->
-            while (true) {
-                val entry = zis.nextEntry ?: break
-
+        // Throws for a file that is not a ZIP archive.
+        ZipFile(archive).use { zip ->
+            for (entry in zip.entries()) {
                 if (++entryCount > maxEntries) {
                     throw IOException("Bundle archive rejected: more than $maxEntries entries")
                 }
@@ -114,24 +136,36 @@ internal class FileHelper(
                     throw IOException("Failed to create directory: ${parent.absolutePath}")
                 }
 
-                file.outputStream().use { out ->
-                    val buffer = ByteArray(8192)
-                    while (true) {
-                        val count = zis.read(buffer)
-                        if (count == -1) break
-                        totalBytes += count
-                        if (totalBytes > maxTotalUncompressedBytes) {
-                            throw IOException("Bundle archive rejected: uncompressed size exceeds $maxTotalUncompressedBytes bytes")
+                // Unlike ZipInputStream, ZipFile leaves it to its caller to compare the checksum.
+                val checksum = CRC32()
+                CheckedInputStream(zip.getInputStream(entry), checksum).use { input ->
+                    file.outputStream().use { out ->
+                        remainingBytes -= input.copyTo(out, remainingBytes) {
+                            "Bundle archive rejected: uncompressed size exceeds $maxTotalUncompressedBytes bytes"
                         }
-                        out.write(buffer, 0, count)
                     }
+                }
+                if (checksum.value != entry.crc) {
+                    throw IOException("Bundle archive rejected: damaged entry: ${entry.name}")
                 }
             }
         }
 
-        // A response that is not a ZIP archive (or an empty one) yields no entries.
         if (entryCount == 0) {
             throw IOException("Bundle archive rejected: no entries found")
+        }
+    }
+
+    /** Copies at most [maxBytes] and returns their number; more than that is an error with the given message. */
+    private fun InputStream.copyTo(out: OutputStream, maxBytes: Long, tooLarge: (Long) -> String): Long {
+        var copiedBytes = 0L
+        val buffer = ByteArray(8192)
+        while (true) {
+            val count = read(buffer)
+            if (count == -1) return copiedBytes
+            copiedBytes += count
+            if (copiedBytes > maxBytes) throw IOException(tooLarge(maxBytes))
+            out.write(buffer, 0, count)
         }
     }
 

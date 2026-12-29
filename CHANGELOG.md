@@ -20,5 +20,6 @@ All notable changes to this project will be documented in this file. Releases up
 - **`LingoHub.wrap(context)`: downloaded translations outside Activities.** Return its resources from `getResources()` in your `Application` and your `Service`s, and `applicationContext`, WorkManager workers, and the notifications a `Service` such as a `FirebaseMessagingService` builds show the downloaded release, too; a `BroadcastReceiver` wraps the context it receives. Until now, only Activities using the LingoHub delegate did. See "Strings outside Activities" in the README (lingohub/organization#2350).
 
 ### Fixed
+- **A download that was cut off is no longer installed.** If the connection ended between two files of a release, the SDK installed the part it had received, and the other texts were missing until the next release. It now checks that the archive is complete and undamaged first, and keeps the previous release otherwise (lingohub/organization#3255).
 - **String lookups are safe on any thread.** A lookup that runs while a new release is installed can no longer keep serving the previous release's text until the next update.
 - **`getText(id, default)` serves the downloaded translation** like `getText(id)` does. It returned the string packaged in the app.
