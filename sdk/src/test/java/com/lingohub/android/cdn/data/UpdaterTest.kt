@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.inOrder
@@ -41,7 +42,7 @@ import kotlin.coroutines.CoroutineContext
 class UpdaterTest : BaseContextTest() {
     private val api: Api = mock()
     private val preferences: IPreferences = mock()
-    private val fileHelper: IFileHelper = mock()
+    private val fileHelper: IFileHelper = mock { onBlocking { readBundle() } doReturn emptyList() }
 
     private val testDispatcher = UnconfinedTestDispatcher()
 
@@ -96,6 +97,21 @@ class UpdaterTest : BaseContextTest() {
             order.verify(fileHelper).readBundle()
             order.verify(listener).onUpdate()
         }
+        LingoHub.removeUpdateListener(listener)
+    }
+
+    @Test
+    fun `An installed release that can't be read is reported as a failure`() = runTest {
+        val listener: LingoHubUpdateListener = mock()
+        LingoHub.addUpdateListener(listener)
+        whenever(api.getBundleInfo(any(), any())).thenReturn(getMockedBundleInfo())
+        whenever(api.downloadBundle(any())).thenReturn("test".toResponseBody())
+        whenever(fileHelper.readBundle()).thenReturn(null)
+
+        LingoHub.update()
+
+        verify(listener, never()).onUpdate()
+        verify(listener).onFailure(any())
         LingoHub.removeUpdateListener(listener)
     }
 

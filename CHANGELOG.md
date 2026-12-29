@@ -21,5 +21,6 @@ All notable changes to this project will be documented in this file. Releases up
 
 ### Fixed
 - **A download that was cut off is no longer installed.** If the connection ended between two files of a release, the SDK installed the part it had received, and the other texts were missing until the next release. It now checks that the archive is complete and undamaged first, and keeps the previous release otherwise (lingohub/organization#3255).
+- **Large releases no longer crash the app.** The SDK read every file of a release into memory as a whole, so an app with little memory crashed when it installed a large release, and again at each start. It now reads one language at a time and needs far less memory. If a release still doesn't fit, the app keeps running with the previous release, or with its packaged strings if there is none it can read, and `onFailure` reports it (lingohub/organization#3253).
 - **String lookups are safe on any thread.** A lookup that runs while a new release is installed can no longer keep serving the previous release's text until the next update.
 - **`getText(id, default)` serves the downloaded translation** like `getText(id)` does. It returned the string packaged in the app.

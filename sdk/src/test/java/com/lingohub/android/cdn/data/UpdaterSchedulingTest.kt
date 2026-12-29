@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.inOrder
@@ -43,7 +44,7 @@ import java.util.concurrent.TimeUnit
 @Timeout(10, unit = TimeUnit.SECONDS)
 class UpdaterSchedulingTest : BaseContextTest() {
     private val api: Api = mock()
-    private val fileHelper: IFileHelper = mock()
+    private val fileHelper: IFileHelper = mock { onBlocking { readBundle() } doReturn emptyList() }
     private val listener = RecordingListener()
     private val storage = InMemorySharedPreferences()
 

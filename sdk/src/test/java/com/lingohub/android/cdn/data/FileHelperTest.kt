@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
@@ -287,6 +288,52 @@ class FileHelperTest {
 
         assertEquals(listOf("key1", "key2"), enBundles?.first()?.items?.map { it.key }?.sorted())
         assertEquals(listOf("key1"), deBundles?.first()?.items?.map { it.key })
+    }
+
+    @Test
+    fun `readBundle merges the languages of several files in the order it reads them`() = runTest {
+        bundleDir.mkdirs()
+        File(bundleDir, "a.json").writeText(
+            json.encodeToString(listOf(bundle("en", "a", "A"), bundle("de", "a", "A de"), bundle("en", "a", "Again")))
+        )
+        File(bundleDir, "b.json").writeText(json.encodeToString(listOf(bundle("de", "b", "B de"))))
+
+        val items = fileHelper.readBundle().orEmpty().associate { bundle -> bundle.iso to bundle.items.map { it.value } }
+
+        assertEquals(setOf("en", "de"), items.keys)
+        assertEquals(listOf("A", "Again"), items["en"])
+        assertEquals(setOf("A de", "B de"), items["de"]?.toSet())
+    }
+
+    @Test
+    fun `the languages of a release share their keys`() = runTest {
+        bundleDir.mkdirs()
+        File(bundleDir, "a.json").writeText(
+            json.encodeToString(listOf(bundle("en", "greeting", "Hello"), bundle("de", "greeting", "Hallo")))
+        )
+
+        val keys = fileHelper.readBundle().orEmpty().map { it.items.single().key }
+
+        assertEquals(listOf("greeting", "greeting"), keys)
+        assertSame(keys.first(), keys.last())
+    }
+
+    @Test
+    fun `an empty file of a release has no languages`() = runTest {
+        fileHelper.installBundle(ByteArrayInputStream(createTestZip(mapOf("empty.json" to "[]"))))
+
+        assertEquals(emptyList<Bundle>(), fileHelper.readBundle())
+    }
+
+    @Test
+    fun `installBundle rejects a file that breaks off or goes on after its end`() = runTest {
+        val content = json.encodeToString(listOf(bundle("en", "greeting", "Hello"), bundle("de", "greeting", "Hallo")))
+
+        assertInstallFails(createTestZip(mapOf("en.json" to content.dropLast(1))))
+        assertInstallFails(createTestZip(mapOf("en.json" to content.dropLast(content.length / 2))))
+        assertInstallFails(createTestZip(mapOf("en.json" to "$content]")))
+        assertInstallFails(createTestZip(mapOf("en.json" to content.drop(1).dropLast(1))))
+        assertInstallFails(createTestZip(mapOf("en.json" to "")))
     }
 
     @Test

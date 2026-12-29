@@ -5,6 +5,7 @@ import com.lingohub.android.cdn.data.model.Bundle
 import com.lingohub.android.cdn.data.model.Item
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -49,6 +50,57 @@ class BundleHelperTest {
         bundleHelper.refresh()
 
         assertEquals("Hello v2", bundleHelper.repositoryForLocale(Locale.ENGLISH)?.getText(GREETING))
+    }
+
+    @Test
+    fun `a release that doesn't fit next to the previous one is read again without it`() = runBlocking {
+        val previousReleaseServed = mutableListOf<Boolean>()
+        lateinit var helper: BundleHelper
+        helper = BundleHelper(readBundle = {
+            val served = helper.repositoryForLocale(Locale.ENGLISH) != null
+            previousReleaseServed += served
+            if (served) throw OutOfMemoryError() else bundlesOnDisk
+        })
+        bundlesOnDisk = release("en", "v1")
+        helper.refresh()
+
+        bundlesOnDisk = release("en", "v2")
+
+        assertTrue(helper.refresh())
+        assertEquals("Hello v2", helper.repositoryForLocale(Locale.ENGLISH)?.getText(GREETING))
+        assertEquals(listOf(false, true, false), previousReleaseServed)
+    }
+
+    @Test
+    fun `a release that is too large for the memory leaves the packaged strings`() = runBlocking {
+        var tooLarge = false
+        var reads = 0
+        val helper = BundleHelper(readBundle = { reads++; if (tooLarge) throw OutOfMemoryError() else bundlesOnDisk })
+        bundlesOnDisk = release("en", "v1")
+        helper.refresh()
+
+        tooLarge = true
+        assertFalse(helper.refresh())
+        assertNull(helper.repositoryForLocale(Locale.ENGLISH))
+        assertEquals(3, reads)
+
+        // Without a previous release a second attempt would end the same way.
+        assertFalse(helper.refresh())
+        assertEquals(4, reads)
+    }
+
+    @Test
+    fun `a language whose texts don't fit into the memory shows the packaged strings`() = runBlocking {
+        var attempts = 0
+        val helper = BundleHelper(readBundle = { bundlesOnDisk }, createRepository = {
+            attempts++
+            throw OutOfMemoryError()
+        })
+        bundlesOnDisk = release("en", "v1")
+        helper.refresh()
+
+        repeat(2) { assertNull(helper.repositoryForLocale(Locale.ENGLISH)?.getText(GREETING)) }
+        assertEquals(1, attempts)
     }
 
     @Test

@@ -1,10 +1,14 @@
 package com.lingohub.android.cdn.data
 
 import com.lingohub.android.cdn.data.model.Bundle
+import com.lingohub.android.cdn.data.model.Item
 import com.lingohub.android.cdn.utils.LingoHubLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.json.DecodeSequenceMode
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeToSequence
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -24,6 +28,10 @@ internal interface IFileHelper {
     /** Removes a staged bundle that won't be activated. */
     suspend fun discardStagedBundle()
 
+    /**
+     * The languages of the live bundle, or null when it can't be read. Throws an [OutOfMemoryError] when they
+     * don't fit into the memory the app has left.
+     */
     suspend fun readBundle(): List<Bundle>?
     suspend fun deleteBundle()
 }
@@ -72,13 +80,16 @@ internal class FileHelper(
             // a release with malformed content can never destroy the last
             // known-good bundle.
             try {
-                parseBundleDir(stagingDir)
+                forEachBundle(stagingDir) { }
             } catch (e: Exception) {
                 throw IOException("Bundle archive rejected: content failed to parse", e)
             }
         } catch (e: Exception) {
             stagingDir.deleteRecursively()
             throw e
+        } catch (e: OutOfMemoryError) {
+            stagingDir.deleteRecursively()
+            throw IOException("Bundle archive rejected: too large for the memory of the app", e)
         }
     }
 
@@ -201,19 +212,31 @@ internal class FileHelper(
     }
 
     private fun parseBundleDir(dir: File): List<Bundle> {
+        val itemsByIso = LinkedHashMap<String, ArrayList<Item>>()
+        // Every language repeats the keys of a file, so all of them share one copy.
+        val keys = HashMap<String, String>()
+
+        forEachBundle(dir) { bundle ->
+            val items = itemsByIso.getOrPut(bundle.iso) { ArrayList(bundle.items.size) }
+            bundle.items.mapTo(items) { item -> item.copy(key = keys.getOrPut(item.key) { item.key }) }
+        }
+
+        return itemsByIso.map { (iso, items) -> Bundle(iso, items) }
+    }
+
+    /**
+     * Reads the files one language at a time: a release can be larger than the memory an app has left, so neither
+     * a whole file nor all of its languages may be held in memory just to read it.
+     */
+    @OptIn(ExperimentalSerializationApi::class)
+    private fun forEachBundle(dir: File, action: (Bundle) -> Unit) {
         val bundleFiles = dir.listFiles()?.filter { it.isFile }.orEmpty()
         LingoHubLogger.logger.onDebug("found files: ${bundleFiles.map { it.name }}")
 
-        val files = bundleFiles.map {
-            it.bufferedReader().use { reader -> reader.readText() }.let { jsonStr ->
-                json.decodeFromString<List<Bundle>>(jsonStr)
+        bundleFiles.forEach { file ->
+            file.inputStream().use { stream ->
+                json.decodeToSequence<Bundle>(stream, DecodeSequenceMode.ARRAY_WRAPPED).forEach(action)
             }
-        }.flatten()
-
-        return files.groupBy { it.iso }.map {
-            val iso = it.key
-            val items = it.value.flatMap { bundle -> bundle.items }
-            Bundle(iso, items)
         }
     }
 

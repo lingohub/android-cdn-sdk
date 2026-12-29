@@ -221,7 +221,9 @@ object LingoHub {
     internal suspend fun onBundleUpdated(bundleInfo: BundleInfo) {
         // Await the disk read before notifying listeners, so lookups they
         // trigger already resolve against the new release.
-        bundleHelper.refresh()
+        if (!bundleHelper.refresh()) {
+            throw LingoHubSDKError("The new LingoHub bundle can't be read, the app shows its packaged strings.")
+        }
         LingoHubLogger.logger.onInfo("downloaded new bundle with id: ${bundleInfo.id}")
 
         updateManager.notifyDataChanged()
