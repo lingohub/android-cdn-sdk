@@ -2,7 +2,7 @@
 agp = "9.5.3"
 # Part of the published SDK. An app can use a library built with at most the next Kotlin minor version, so
 # 2.5 would shut out apps on Kotlin 2.3. CI doesn't notice that. Update the README's requirements with it.
-kotlin = "2.4.21"
+kotlin = "2.5.0"
 mavenPublish = "0.37.0"
 
 appcompat = "1.8.0"
